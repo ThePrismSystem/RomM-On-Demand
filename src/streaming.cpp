@@ -2,7 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include "crypto_backend.hpp"
+#ifndef ROMM_CRYPTO_MBEDTLS
 #include <openssl/evp.h>
+#endif
 #include <curl/curl.h>
 #include <ctime>
 #include <cctype>
@@ -338,20 +341,34 @@ bool BlockCache::verify(const Json& f) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     valid(id);
+#ifdef ROMM_CRYPTO_MBEDTLS
+    crypto::Md5 ctx;
+#else
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_md5(), nullptr) != 1)
         throw StreamError(StreamCode::integrity, "MD5 initialization failed");
+#endif
     for (std::uint64_t i = 0; i < size / block_size + (size % block_size != 0); ++i) {
         auto it = blocks_.find({id, i});
         if (it == blocks_.end())
             return false;
         auto& b = it->second.first;
+#ifdef ROMM_CRYPTO_MBEDTLS
+        if (!ctx.update(b.data(), b.size()))
+#else
         if (EVP_DigestUpdate(ctx.get(), b.data(), b.size()) != 1)
+#endif
             throw StreamError(StreamCode::integrity, "MD5 update failed");
     }
+#ifdef ROMM_CRYPTO_MBEDTLS
+    unsigned char digest[16];
+    unsigned n = sizeof(digest);
+    if (!ctx.finish(digest))
+#else
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned n = 0;
     if (EVP_DigestFinal_ex(ctx.get(), digest, &n) != 1)
+#endif
         throw StreamError(StreamCode::integrity, "MD5 finalization failed");
     if (!f.contains("md5_hash") || f["md5_hash"].is_null())
         return false;

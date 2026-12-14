@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 #include <string>
-#include <openssl/rand.h>
+#include "crypto_backend.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -22,7 +22,7 @@ namespace {
 std::string random_suffix() {
     unsigned char bytes[16];
 
-    if (RAND_bytes(bytes, sizeof(bytes)) != 1)
+    if (!crypto::random(bytes, sizeof(bytes)))
         throw std::runtime_error("Unable to generate temporary filename");
 
     static constexpr char hex[] = "0123456789abcdef";
@@ -38,7 +38,78 @@ std::string random_suffix() {
 
 } // namespace
 
-void atomic_write(const std::filesystem::path& destination, std::string_view data) {
+void recover_file_replacement(
+    const std::filesystem::path& destination) {
+#ifdef __SWITCH__
+    auto backup = destination;
+    backup += ".romm-backup";
+
+    if (!std::filesystem::exists(backup))
+        return;
+
+    if (!std::filesystem::is_regular_file(backup))
+        throw std::filesystem::filesystem_error(
+            "Invalid replacement backup", backup,
+            std::make_error_code(std::errc::invalid_argument));
+
+    if (std::filesystem::exists(destination)) {
+        if (!std::filesystem::is_regular_file(destination))
+            throw std::filesystem::filesystem_error(
+                "Invalid replacement destination", destination,
+                std::make_error_code(std::errc::invalid_argument));
+
+        std::filesystem::remove(backup);
+    } else {
+        std::filesystem::rename(backup, destination);
+    }
+#else
+    (void)destination;
+#endif
+}
+
+void replace_file(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination) {
+#ifdef __SWITCH__
+    recover_file_replacement(destination);
+
+    if (!std::filesystem::exists(destination)) {
+        std::filesystem::rename(source, destination);
+        return;
+    }
+
+    if (!std::filesystem::is_regular_file(destination))
+        throw std::filesystem::filesystem_error(
+            "Invalid replacement destination", destination,
+            std::make_error_code(std::errc::invalid_argument));
+
+    auto backup = destination;
+    backup += ".romm-backup";
+
+    std::filesystem::rename(destination, backup);
+
+    try {
+        std::filesystem::rename(source, destination);
+    } catch (...) {
+        // Preserve the backup if rollback itself fails.
+        std::error_code ec;
+        if (!std::filesystem::exists(destination, ec) && !ec)
+            std::filesystem::rename(backup, destination, ec);
+        throw;
+    }
+
+    // A later recovery pass can remove the backup if necessary.
+    std::error_code ec;
+    std::filesystem::remove(backup, ec);
+#else
+    std::filesystem::rename(source, destination);
+#endif
+}
+
+void atomic_write(
+    const std::filesystem::path& destination,
+    std::string_view data,
+    [[maybe_unused]] bool require_private_permissions) {
     if (destination.empty() || destination.filename().empty())
         throw std::invalid_argument("Destination filename required");
 
@@ -48,6 +119,16 @@ void atomic_write(const std::filesystem::path& destination, std::string_view dat
         parent = ".";
 
     std::filesystem::create_directories(parent);
+
+#ifdef __SWITCH__
+    if (require_private_permissions)
+        throw std::filesystem::filesystem_error(
+            "Private file permissions unavailable",
+            destination,
+            std::make_error_code(std::errc::operation_not_supported));
+
+    recover_file_replacement(destination);
+#endif
 
     auto temporary = destination;
     temporary += ".tmp-" + random_suffix();
@@ -99,14 +180,20 @@ void atomic_write(const std::filesystem::path& destination, std::string_view dat
 
 #else
 
-    int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = ::open(temporary.c_str(), flags, S_IRUSR | S_IWUSR);
 
     if (fd < 0)
         throw std::runtime_error("Unable to create temporary file");
 
     try {
+#ifndef __SWITCH__
         if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0)
             throw std::runtime_error("Unable to restrict file permissions");
+#endif
 
         std::size_t offset = 0;
 
@@ -141,7 +228,7 @@ void atomic_write(const std::filesystem::path& destination, std::string_view dat
         if (closed != 0)
             throw std::runtime_error("Unable to close temporary file");
 
-        std::filesystem::rename(temporary, destination);
+        replace_file(temporary, destination);
 
     } catch (...) {
         if (fd >= 0)

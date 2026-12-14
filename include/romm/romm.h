@@ -112,6 +112,13 @@ ROMM_API romm_result_t romm_engine_set_settings(romm_engine_t* engine, const cha
 /* Restore and persist default settings while disconnected. */
 ROMM_API romm_result_t romm_engine_reset_settings(romm_engine_t* engine);
 
+#ifdef __ANDROID__
+/* Supply the application's trusted CA certificates as PEM before connecting.
+ * The engine copies the bundle; no platform trust-store fallback is used.
+ * Certificate and hostname verification remain mandatory. */
+ROMM_API romm_result_t romm_android_set_ca_bundle(const char* pem, size_t length);
+#endif
+
 /* Returns the supported native ABI version. */
 ROMM_API uint32_t romm_abi_version(void);
 

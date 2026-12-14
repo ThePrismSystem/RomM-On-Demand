@@ -7,18 +7,60 @@
 #include <limits>
 #include <cstdint>
 
+
+#if defined(__SWITCH__) && defined(ROMM_SWITCH_VALIDATOR_DIAGNOSTICS)
+
+static thread_local int switch_sqlite_error = 0;
+static thread_local const char* switch_sqlite_operation = "None";
+
+extern "C" void romm_switch_reset_sqlite_error() noexcept {
+    switch_sqlite_error = 0;
+    switch_sqlite_operation = "None";
+}
+
+extern "C" int romm_switch_sqlite_error() noexcept {
+    return switch_sqlite_error;
+}
+
+extern "C" const char* romm_switch_sqlite_operation() noexcept {
+    return switch_sqlite_operation;
+}
+
+static void record_switch_sqlite_error(
+    sqlite3* db, const char* operation, int fallback
+) noexcept {
+    switch_sqlite_error = db ? sqlite3_extended_errcode(db) : fallback;
+    if (switch_sqlite_error == SQLITE_OK)
+        switch_sqlite_error = fallback;
+    switch_sqlite_operation = operation;
+}
+
+#define ROMM_SQLITE_ERROR(db, operation, code) \
+    record_switch_sqlite_error(db, operation, code)
+
+#else
+
+#define ROMM_SQLITE_ERROR(db, operation, code) ((void)0)
+
+#endif
+
 namespace romm {
 namespace {
 
 void execute(sqlite3* db, const char* sql) {
-    if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK)
+    const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
+    if (rc != SQLITE_OK) {
+        ROMM_SQLITE_ERROR(db, "SQL execution", rc);
         throw std::runtime_error("Catalog SQL operation failed");
+    }
 }
 
 class Statement {
   public:
     Statement(sqlite3* db, const char* sql) {
-        if (sqlite3_prepare_v2(db, sql, -1, &statement_, nullptr) != SQLITE_OK) {
+        const auto rc = sqlite3_prepare_v2(db, sql, -1, &statement_, nullptr);
+        if (rc != SQLITE_OK) {
+            ROMM_SQLITE_ERROR(db, "Prepare statement", rc);
             sqlite3_finalize(statement_);
             throw std::runtime_error("Unable to prepare catalog statement");
         }
@@ -82,6 +124,7 @@ class Statement {
         if (result == SQLITE_DONE)
             return false;
 
+        ROMM_SQLITE_ERROR(sqlite3_db_handle(statement_), "Step statement", result);
         throw std::runtime_error("Catalog statement execution failed");
     }
 
@@ -143,9 +186,11 @@ Catalog::Catalog(const std::filesystem::path& path) {
 
     const auto filename = path.u8string();
 
-    if (sqlite3_open_v2(filename.c_str(), &db_,
+    const auto rc = sqlite3_open_v2(filename.c_str(), &db_,
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-                        nullptr) != SQLITE_OK) {
+                        nullptr);
+    if (rc != SQLITE_OK) {
+        ROMM_SQLITE_ERROR(db_, "Open database", rc);
 
         sqlite3_close(db_);
         db_ = nullptr;
@@ -154,8 +199,11 @@ Catalog::Catalog(const std::filesystem::path& path) {
     }
 
     try {
-        if (sqlite3_busy_timeout(db_, 5000) != SQLITE_OK)
+        const auto rc = sqlite3_busy_timeout(db_, 5000);
+        if (rc != SQLITE_OK) {
+            ROMM_SQLITE_ERROR(db_, "Configure busy timeout", rc);
             throw std::runtime_error("Unable to configure catalog timeout");
+        }
 
         execute(db_, "PRAGMA foreign_keys = ON");
     } catch (...) {

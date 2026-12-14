@@ -10,9 +10,10 @@
 #include <stdexcept>
 #include <utility>
 
-#include <openssl/crypto.h>
+#include "crypto_backend.hpp"
+#ifndef ROMM_CRYPTO_MBEDTLS
 #include <openssl/evp.h>
-#include <openssl/rand.h>
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -29,7 +30,9 @@ constexpr std::size_t magic_size = 5;
 
 std::mutex vault_mutex;
 
+#ifndef ROMM_CRYPTO_MBEDTLS
 using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+#endif
 
 struct Secret {
     std::string bytes;
@@ -37,7 +40,7 @@ struct Secret {
     explicit Secret(std::string value) : bytes(std::move(value)) {}
 
     ~Secret() {
-        OPENSSL_cleanse(bytes.data(), bytes.size());
+        crypto::cleanse(bytes.data(), bytes.size());
     }
 
     Secret(const Secret&) = delete;
@@ -53,7 +56,7 @@ std::string random_bytes(std::size_t size) {
     std::string result(size, '\0');
 
     require_crypto(
-        RAND_bytes(reinterpret_cast<unsigned char*>(result.data()), static_cast<int>(size)));
+        crypto::random(result.data(), size));
 
     return result;
 }
@@ -122,6 +125,12 @@ std::string encrypt(const std::string& plaintext, const std::string& key) {
         throw std::runtime_error("Invalid credential encryption input");
 
     const auto nonce = random_bytes(nonce_size);
+#ifdef ROMM_CRYPTO_MBEDTLS
+    std::string ciphertext(plaintext.size(), '\0');
+    std::array<unsigned char, tag_size> tag{};
+    crypto::Gcm gcm(key);
+    gcm.encrypt(plaintext, nonce, magic, magic_size, ciphertext, tag.data(), tag.size());
+#else
 
     CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
 
@@ -163,6 +172,7 @@ std::string encrypt(const std::string& plaintext, const std::string& key) {
     require_crypto(EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG,
                                        static_cast<int>(tag.size()), tag.data()));
 
+#endif
     return std::string(magic, magic_size) + nonce + ciphertext +
            std::string(reinterpret_cast<const char*>(tag.data()), tag.size());
 }
@@ -185,6 +195,12 @@ std::string decrypt(const std::string& payload, const std::string& key) {
     std::copy_n(reinterpret_cast<const unsigned char*>(ciphertext + ciphertext_size), tag.size(),
                 tag.begin());
 
+#ifdef ROMM_CRYPTO_MBEDTLS
+    Secret plaintext(std::string(ciphertext_size, '\0'));
+    crypto::Gcm gcm(key);
+    gcm.decrypt(ciphertext, ciphertext_size, nonce, nonce_size, magic, magic_size, tag.data(), tag.size(), plaintext.bytes);
+    return plaintext.bytes;
+#else
     CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
 
     if (!context)
@@ -224,6 +240,7 @@ std::string decrypt(const std::string& payload, const std::string& key) {
     total += length;
 
     return plaintext.bytes.substr(0, static_cast<std::size_t>(total));
+#endif
 }
 
 } // namespace

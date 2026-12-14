@@ -138,6 +138,8 @@ SettingsStore::SettingsStore(std::filesystem::path path) : path_(std::move(path)
 }
 
 Settings SettingsStore::load() const {
+    recover_file_replacement(path_);
+
     if (!std::filesystem::exists(path_))
         return default_settings();
 
@@ -152,7 +154,7 @@ Settings SettingsStore::load() const {
 Settings SettingsStore::save(const Settings& values) const {
     const auto normalized = normalize_settings(values);
 
-    atomic_write(path_, normalized.dump(4) + "\n");
+    atomic_write(path_, normalized.dump(4) + "\n", false);
 
     return normalized;
 }

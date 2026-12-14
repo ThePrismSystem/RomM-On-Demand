@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "android_trust.hpp"
 #include "romm_api.hpp"
 
 #include <curl/curl.h>
@@ -34,10 +35,20 @@ ProbeResult probe(const std::string& server) {
     };
 
     set(CURLOPT_URL, url.c_str());
+#if LIBCURL_VERSION_NUM >= 0x075500
     set(CURLOPT_PROTOCOLS_STR, "http,https");
+#else
+    set(CURLOPT_PROTOCOLS, static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
     set(CURLOPT_FOLLOWLOCATION, 0L);
     set(CURLOPT_SSL_VERIFYPEER, 1L);
     set(CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef __ANDROID__
+    if (server.rfind("https://", 0) == 0) {
+        const auto trust = configure_android_trust(handle.get());
+        if (trust != CURLE_OK) return {trust, 0};
+    }
+#endif
     set(CURLOPT_CONNECTTIMEOUT_MS, 3000L);
     set(CURLOPT_TIMEOUT_MS, 5000L);
     set(CURLOPT_NOSIGNAL, 1L);

@@ -1,0 +1,17 @@
+--- nx-vfs.c.upstream
++++ nx-vfs.c
+@@ -504,12 +504,12 @@
+ // Fill the provided buffer with pseudo-random bytes
+ static int nxRandomness(sqlite3_vfs * vfs, int bytes, char * buf) {
+     randomGet((void *) buf, bytes);
+-    return SQLITE_OK;
++    return bytes;
+ }
+ 
+ // Sleep for the given number of microseconds
+ static int nxSleep(sqlite3_vfs * vfs, int mSecs) {
+-    svcSleepThread(mSecs * 1000);
++    svcSleepThread((s64)mSecs * 1000);
+     return mSecs;
+ }
+ 

@@ -3,6 +3,7 @@
 #include "catalog_sync.hpp"
 #include "connection.hpp"
 #include "settings.hpp"
+#include "storage.hpp"
 #include <cstring>
 #include <shared_mutex>
 #include <limits>
@@ -279,55 +280,98 @@ romm_result_t romm_engine_forget_connection(romm_engine_t* e) {
         e->session_profile.reset();
     });
 }
+
+#if defined(__SWITCH__) && defined(ROMM_SWITCH_VALIDATOR_DIAGNOSTICS)
+
+static thread_local const char* switch_connect_stage = "Not started";
+
+extern "C" const char* romm_switch_connect_stage() noexcept {
+    return switch_connect_stage;
+}
+
+extern "C" void romm_switch_reset_sqlite_error() noexcept;
+
+#define ROMM_CONNECT_STAGE(value) (switch_connect_stage = value)
+
+#else
+
+#define ROMM_CONNECT_STAGE(value) ((void)0)
+
+#endif
+
 romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
     if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
+#if defined(__SWITCH__) && defined(ROMM_SWITCH_VALIDATOR_DIAGNOSTICS)
+    romm_switch_reset_sqlite_error();
+#endif
     return protect([&] {
+        ROMM_CONNECT_STAGE("Acquire lifecycle lock");
         std::lock_guard<std::mutex> lifecycle(e->lifecycle_gate);
+        ROMM_CONNECT_STAGE("Acquire engine lock");
         std::unique_lock<std::shared_mutex> lock(e->gate);
         if (e->library)
             throw StateError{};
         if (!e->session_profile && !e->connection.has_saved_connection())
             throw StateError{};
+        ROMM_CONNECT_STAGE("Create API session");
         auto api = e->session_profile ? std::make_unique<RomMApi>(e->session_profile->server,
                                                                   e->session_profile->username,
                                                                   e->session_profile->password,
                                                                   RomMApi::Transport{},
                                                                   e->session_profile->allow_http)
                                       : e->connection.connect();
+        ROMM_CONNECT_STAGE("Authenticate");
         if (e->session_profile)
             api->authenticate();
+        ROMM_CONNECT_STAGE("Prepare state directory");
         std::filesystem::create_directories(e->root);
+        ROMM_CONNECT_STAGE("Calculate catalog identity");
         e->catalog_path = e->root / ("catalog-" + catalog_identity(*api) + ".db");
+        ROMM_CONNECT_STAGE("Recover catalog replacement");
+        recover_file_replacement(e->catalog_path);
+        ROMM_CONNECT_STAGE("Open SQLite catalog");
         Catalog catalog(e->catalog_path);
+        ROMM_CONNECT_STAGE("Initialize SQLite schema");
         catalog.initialize();
+        ROMM_CONNECT_STAGE("Synchronize catalog");
         if (synchronize || !catalog.get_info("last_sync"))
             synchronize_catalog(catalog, *api, e->settings["catalog"]["page_size"].get<uint64_t>());
+        ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
         auto& s = e->settings.at("cache");
         auto workers = s.at("background_workers").get<unsigned>();
+        ROMM_CONNECT_STAGE("Create request scheduler");
         auto scheduler =
             std::make_unique<RequestScheduler>(s.at("foreground_slots").get<unsigned>(), workers);
         HttpOptions options;
         options.connect_timeout_ms = milliseconds(s["timeout"][0].get<double>());
         options.transfer_timeout_ms = milliseconds(s["timeout"][1].get<double>());
+        ROMM_CONNECT_STAGE("Create block cache");
         auto cache = std::make_unique<BlockCache>(
             *api, *scheduler, mib(s, "block_size_mib"), mib(s, "max_size_mib"),
             s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options);
         auto& a = s["read_ahead"];
+        ROMM_CONNECT_STAGE("Create progressive downloader");
         auto downloader = std::make_unique<ProgressiveDownloader>(
             *cache, s["initial_buffer_blocks"].get<size_t>(), workers, a["enabled"].get<bool>(),
             a["maximum_blocks"].get<size_t>(), a["maximum_cache_fraction"].get<double>());
+        ROMM_CONNECT_STAGE("Construct virtual library");
         auto library = std::make_unique<VirtualLibrary>(catalog, *cache, *downloader,
                                                         s["progressive"], e->platforms);
+        ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
         e->scheduler = std::move(scheduler);
         e->cache = std::move(cache);
         e->downloader = std::move(downloader);
+        ROMM_CONNECT_STAGE("Complete connection");
         e->library = std::move(library);
     });
 }
+
+#undef ROMM_CONNECT_STAGE
+
 romm_result_t romm_engine_disconnect(romm_engine_t* e) {
     if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
@@ -423,7 +467,7 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             return;
         if (!same)
             e->cache->clear();
-        std::filesystem::rename(e->staged_path / "catalog.db", e->catalog_path);
+        replace_file(e->staged_path / "catalog.db", e->catalog_path);
         if (!same)
             e->library = std::move(candidate);
         std::error_code ec;

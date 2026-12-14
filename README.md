@@ -17,17 +17,43 @@ The library supports shared and static builds. The host application provides the
 - Catalog refresh, configurable cache settings and streaming statistics.
 - Encrypted saved connection profiles or host-managed session credentials.
 
-## Platform support
+## Platform compatibility
 
-| Platform | Architectures | Compiler | Library formats |
-| --- | --- | --- | --- |
-| Linux | AMD64, ARM64 | GCC, Clang | .so, .a |
-| Windows 10+ | AMD64, ARM64 | MSVC 2022 | .dll, .lib |
-| macOS 13+ | Intel, Apple Silicon | Apple Clang | .dylib, .a |
+RomM-On-Demand uses one shared C++ engine across desktop,
+mobile and console platforms.
 
-The same engine source builds for all six targets. Testing has been carried out on Ubuntu, Raspberry Pi OS (Raspberry Pi 5), Windows 10 and Intel macOS 13. Windows ARM64 and Apple Silicon static builds compile successfully, but have not yet been tested on their respective hardware.
+| Platform | Architectures | Validation history |
+| --- | --- | --- |
+| Linux | AMD64, ARM64 | Tested on Ubuntu and Raspberry Pi OS |
+| Windows 10+ | AMD64, ARM64 | AMD64 tested; ARM64 static build verified |
+| macOS 13+ | Intel, Apple Silicon | Intel tested; ARM64 static build verified |
+| iOS / iPadOS | ARM64 | Physical device validation |
+| Android | ARM64 | Physical validation on Meta Quest 3 |
+| Nintendo Switch | ARM64 | Physical hardware validation |
 
-The public ABI version is 1.
+These results include earlier engine releases and development builds.
+Windows ARM64 and Apple Silicon still require native hardware validation.
+
+The Android implementation is potentially compatible with other
+ARM64 phones, tablets, handhelds and Android-based devices.
+
+Apple TV, PlayStation 3, Wii U and Xbox platforms are potential
+additional targets.
+
+The public engine ABI version is 1.
+
+## Getting started
+
+RomM-On-Demand is distributed as source code. Developers
+choose their own compiler, dependencies, linking method,
+integration and distribution strategy.
+
+Optional standalone validators allow developers to test
+the engine on compatible hardware before integrating it.
+
+The engine is not an emulator or a replacement for RomM.
+It provides the streaming and file-access capabilities
+that other applications can build upon.
 
 ## Build requirements
 
@@ -35,7 +61,7 @@ The public ABI version is 1.
 - C and C++17 compilers
 - libcurl 7.85 or newer
 - SQLite3
-- OpenSSL (libcrypto)
+- OpenSSL (libcrypto), or the supported Mbed TLS backend
 - nlohmann/json
 - Platform thread support
 
@@ -66,7 +92,7 @@ sudo dnf install gcc gcc-c++ make cmake libcurl-devel sqlite-devel openssl-devel
 Ensure the distribution supplies the required libcurl version.
 
 ```sh
-cmake -S . -B build/linux-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake -S . -B build/linux-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DROMM_BUILD_TESTS=OFF
 cmake --build build/linux-shared --config Release --parallel
 cmake --install build/linux-shared --config Release --prefix "$HOME/.local"
 ```
@@ -84,7 +110,7 @@ From an x64 Native Tools Command Prompt, start PowerShell. Set `$vcpkg` to your 
 ```powershell
 $vcpkg = "$HOME/Projects/vcpkg"
 & "$vcpkg/vcpkg.exe" install 'curl[core,ssl,sspi]:x64-windows' sqlite3:x64-windows openssl:x64-windows nlohmann-json:x64-windows
-cmake -S . -B build/windows-shared -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DBUILD_SHARED_LIBS=ON
+cmake -S . -B build/windows-shared -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DBUILD_SHARED_LIBS=ON -DROMM_BUILD_TESTS=OFF
 cmake --build build/windows-shared --config Release --parallel
 cmake --install build/windows-shared --config Release --prefix "$HOME/RomM-SDK"
 ```
@@ -102,7 +128,7 @@ VCPKG="$HOME/Projects/vcpkg"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export VCPKG_MAX_CONCURRENCY=2
 "$VCPKG/vcpkg" install 'curl[openssl]:x64-osx' sqlite3:x64-osx openssl:x64-osx nlohmann-json:x64-osx
-cmake -S . -B build/macos-shared -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_TOOLCHAIN_FILE="$VCPKG/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-osx -DBUILD_SHARED_LIBS=ON
+cmake -S . -B build/macos-shared -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_TOOLCHAIN_FILE="$VCPKG/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-osx -DBUILD_SHARED_LIBS=ON -DROMM_BUILD_TESTS=OFF
 cmake --build build/macos-shared --config Release --parallel 2
 cmake --install build/macos-shared --config Release --prefix "$HOME/RomM-SDK"
 ```
@@ -110,6 +136,23 @@ cmake --install build/macos-shared --config Release --prefix "$HOME/RomM-SDK"
 For static linkage, use a separate build directory and `-DBUILD_SHARED_LIBS=OFF`. The tested x64-osx triplet links third-party libraries statically. Shared library consumers must arrange for the installed RomM dylib to be available through their application runtime search paths.
 
 For Apple Silicon, use the `arm64-osx` triplet for all dependencies and set `-DCMAKE_OSX_ARCHITECTURES=arm64` and `-DVCPKG_TARGET_TRIPLET=arm64-osx`. Use a separate build directory and installation prefix. The static RomM build (`-DBUILD_SHARED_LIBS=OFF`) has been successfully cross-compiled on Intel macOS; shared builds and runtime behavior have not yet been tested on Apple Silicon.
+
+### Mobile and console compilation
+
+The same engine source is compiled using the appropriate
+platform SDK and compatible dependencies.
+
+Reference build configurations:
+
+- [iOS / iPadOS](scripts/build-ios-engine.sh)
+- [Android](scripts/build-android-engine.sh)
+- [Nintendo Switch](scripts/build-console-engine.sh)
+
+See the [build guide](docs/building-engine.md) for the
+common CMake interface and configuration options.
+
+These scripts are optional reference implementations.
+Developers may use their own compatible build systems.
 
 ## Integration
 
@@ -180,6 +223,63 @@ Check every result against ROMM_OK and use `romm_result_string` for error descri
 Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. Changes require a disconnected engine. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters.
 
 See [romm.h](include/romm/romm.h) for all public declarations and API contracts.
+
+## Validators
+
+Validators demonstrate engine compatibility independently
+of an emulator or frontend.
+
+Compiled validators, when available, can be downloaded
+from GitHub Releases.
+
+- iOS / iPadOS: IPA, requiring compatible signing.
+- Android: APK, installed on a compatible device.
+- Nintendo Switch: NRO, launched through a homebrew environment.
+
+Launch the validator, provide your RomM connection details
+and follow the application instructions to test catalog
+access, streaming, caching and random-access file reads.
+
+Reports can help identify compatibility problems. Remove
+private server and library details before sharing them.
+
+The initial public validator version is 1.0.0.
+Validator versions are independent of engine versions.
+
+[Validator source code](validators/)
+
+## Potential integrations
+
+Emulators can use the engine to provide seekable access
+to remotely hosted ROM files. Frontends can integrate
+catalog discovery and file selection. Standalone
+applications can provide their own virtual filesystem
+or ROM library interface.
+
+The application remains responsible for its interface,
+emulation logic and filesystem integration.
+
+## RomM-On-Demand Desktop
+
+RomM-On-Demand Desktop is a separate standalone application
+built around this engine.
+
+Unlike the source-only engine distribution, the Desktop
+App includes a precompiled engine and manages its own
+application and engine updates.
+
+Its packaging decisions do not restrict other developers.
+
+## Versioning
+
+The engine, Desktop App and validators are versioned
+independently.
+
+Platform expansion does not independently require an
+engine version increase when existing engine behavior
+remains unchanged.
+
+See the [distribution and versioning policy](docs/engine-distribution.md).
 
 ## Storage and security
 

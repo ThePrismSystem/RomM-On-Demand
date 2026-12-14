@@ -1,4 +1,6 @@
 #include "http.hpp"
+#include "android_trust.hpp"
+#include <romm/romm.h>
 
 #include <curl/curl.h>
 #include <algorithm>
@@ -7,7 +9,21 @@
 #include <mutex>
 #include <utility>
 #include <condition_variable>
-#include <openssl/crypto.h>
+#include "crypto_backend.hpp"
+
+#ifdef __ANDROID__
+extern "C" ROMM_API romm_result_t romm_android_set_ca_bundle(const char* pem, size_t length) {
+    if (!pem || !length || length > 8 * 1024 * 1024) return ROMM_ERROR_INVALID_ARGUMENT;
+    try {
+        std::string bundle(pem, length);
+        if (bundle.find("-----BEGIN CERTIFICATE-----") == std::string::npos ||
+            bundle.find('\0') != std::string::npos) return ROMM_ERROR_INVALID_ARGUMENT;
+        std::lock_guard<std::mutex> lock(romm::android_trust_mutex);
+        romm::android_trust_pem.swap(bundle);
+        return ROMM_OK;
+    } catch (...) { return ROMM_ERROR_INTERNAL; }
+}
+#endif
 
 namespace romm {
 namespace {
@@ -173,7 +189,7 @@ struct HttpClient::State {
 
 HttpClient::~HttpClient() {
     if (!password_.empty())
-        OPENSSL_cleanse(password_.data(), password_.size());
+        crypto::cleanse(password_.data(), password_.size());
 }
 
 HttpClient::HttpClient(std::string username, std::string password)
@@ -225,12 +241,20 @@ HttpResponse HttpClient::get(const std::string& url,
     };
 
     set(CURLOPT_URL, url.c_str());
+#if LIBCURL_VERSION_NUM >= 0x075500
     set(CURLOPT_PROTOCOLS_STR, secure ? "https" : "http");
+#else
+    set(CURLOPT_PROTOCOLS, static_cast<long>(secure ? CURLPROTO_HTTPS : CURLPROTO_HTTP));
+#endif
     set(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
     set(CURLOPT_NETRC, static_cast<long>(CURL_NETRC_IGNORED));
     set(CURLOPT_FOLLOWLOCATION, 0L);
     set(CURLOPT_SSL_VERIFYPEER, 1L);
     set(CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef __ANDROID__
+    if (secure && configure_android_trust(handle.get()) != CURLE_OK)
+        throw HttpError("Android CA bundle unavailable");
+#endif
     set(CURLOPT_HTTPAUTH, static_cast<long>(CURLAUTH_BASIC));
     set(CURLOPT_USERNAME, username_.c_str());
     set(CURLOPT_PASSWORD, password_.c_str());

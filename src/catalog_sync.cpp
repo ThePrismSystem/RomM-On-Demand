@@ -1,5 +1,9 @@
 #include "catalog_sync.hpp"
+#ifdef ROMM_CRYPTO_MBEDTLS
+#include <mbedtls/md.h>
+#else
 #include <openssl/evp.h>
+#endif
 #include <ctime>
 #include <sstream>
 #include <iomanip>
@@ -7,10 +11,18 @@ namespace romm {
 using Json = Catalog::Json;
 std::string catalog_identity(const RomMApi& api) {
     auto input = api.server() + std::string(1, '\0') + api.username();
+#ifdef ROMM_CRYPTO_MBEDTLS
+    unsigned char digest[32];
+    unsigned int length = sizeof(digest);
+    const auto* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!info || mbedtls_md(info, reinterpret_cast<const unsigned char*>(input.data()), input.size(), digest) != 0)
+        throw std::runtime_error("Identity digest failed");
+#else
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
     if (EVP_Digest(input.data(), input.size(), digest, &length, EVP_sha256(), nullptr) != 1)
         throw std::runtime_error("Identity digest failed");
+#endif
     std::ostringstream out;
     for (unsigned i = 0; i < length; ++i)
         out << std::hex << std::setw(2) << std::setfill('0') << unsigned(digest[i]);

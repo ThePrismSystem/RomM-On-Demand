@@ -1,0 +1,2 @@
+Original commit: 5263e18ab319b50d49c40130f25f3397f5a85552
+Original path: android-validator
