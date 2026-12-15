@@ -263,10 +263,10 @@ jobs:
             "$arm/libromm.1.dylib" \
             -output "$output/libromm.1.dylib"
 
-          lipo -verify_arch x86_64 arm64 "$output/libromm.1.dylib"
+          lipo "$output/libromm.1.dylib" -verify_arch x86_64 arm64
 
           codesign --force --sign - "$output/libromm.1.dylib"
-          codesign --verify --strict "$output/libromm.1.dylib"
+          codesign --verify --strict --all-architectures "$output/libromm.1.dylib"
 
           cp "$intel/licenses/"* "$output/licenses/"
 
