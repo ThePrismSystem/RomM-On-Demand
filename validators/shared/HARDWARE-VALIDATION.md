@@ -30,3 +30,32 @@ disabling verification or substituting a mock.
 
 For tvOS and visionOS, verify on actual devices with a compatible signed build.
 For Apple Silicon macOS, ensure native arm64 execution, not Rosetta.
+
+
+## Engine 1.1.0 production validation
+
+Validated December 14, 2026, using engine source commit
+`f0e7e7a994ad9966c5957b3ca208ffa13cb9090b`.
+
+| Platform | Device / OS | Result |
+| --- | --- | --- |
+| Nintendo Switch | Physical Switch | PASS |
+| Android | Meta Quest 3, Android 14 API 34 | PASS |
+| iOS | Physical iPhone, iOS 27.2.1 | PASS |
+| iPadOS | Physical iPad, iPadOS 26.7 | PASS |
+
+All four devices successfully initialized engine 1.1.0,
+authenticated, synchronized the catalog and performed cartridge
+and disc streaming tests.
+
+The Apple and Android validators verified complete cartridge
+checksums. Disc streaming, cache reuse and eviction passed.
+Switch native SQLite validation also passed.
+
+Android recorded two background HTTP errors when the headset
+was briefly removed during testing. No streaming test failed.
+
+Skipped tests were recorded with their reasons. These results
+establish engine functionality, not emulator gameplay compatibility.
+
+Linux AMD64 separately passed all 111 regression tests.

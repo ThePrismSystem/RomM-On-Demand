@@ -39,7 +39,13 @@ public class MainActivity extends Activity {
   ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(1);body.setPadding(24,16,24,24);body.setBackgroundColor(Color.rgb(24,27,37));scroll.addView(body);setContentView(scroll);
   ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.brand);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);body.addView(logo,new LinearLayout.LayoutParams(-1,180));
   label("RomM-On-Demand — Engine Validator 1.0.0");status=label("Initializing...");
-  server=input("Server URL",false);user=input("Username",false);password=input("Password",true);
+  server=input("Server URL",false);
+  server.setInputType(
+      android.text.InputType.TYPE_CLASS_TEXT |
+      android.text.InputType.TYPE_TEXT_VARIATION_URI |
+      android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+  server.setSingleLine(true);
+  user=input("Username",false);password=input("Password",true);
   http=new CheckBox(this);http.setText("Explicitly allow unencrypted HTTP");body.addView(http);
   label("RAM cache (MiB)");cache=spinner(new String[]{"32","64","128","256"});cache.setSelection(1);
   connect=button("Connect & synchronize",this::connect);disconnect=button("Disconnect",this::disconnect);

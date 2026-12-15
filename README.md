@@ -27,11 +27,11 @@ mobile and console platforms.
 | Linux | AMD64, ARM64 | Tested on Ubuntu and Raspberry Pi OS |
 | Windows 10+ | AMD64, ARM64 | AMD64 tested; ARM64 static build verified |
 | macOS 13+ | Intel, Apple Silicon | Intel tested; ARM64 static build verified |
-| iOS / iPadOS | ARM64 | Physical device validation |
-| Android | ARM64 | Physical validation on Meta Quest 3 |
-| Nintendo Switch | ARM64 | Physical hardware validation |
+| iOS / iPadOS | ARM64 | Engine 1.1.0 tested on iPhone and iPad |
+| Android | ARM64 | Engine 1.1.0 tested on Meta Quest 3 |
+| Nintendo Switch | ARM64 | Engine 1.1.0 tested on physical hardware |
 
-These results include earlier engine releases and development builds.
+Engine 1.1.0 passed all 111 Linux AMD64 regression tests. The mobile and console validators passed physical hardware testing. Other desktop results include earlier engine releases.
 Windows ARM64 and Apple Silicon still require native hardware validation.
 
 The Android implementation is potentially compatible with other
@@ -59,7 +59,7 @@ that other applications can build upon.
 
 - CMake 3.20 or newer
 - C and C++17 compilers
-- libcurl 7.85 or newer
+- libcurl 7.85 or newer recommended; see the Switch exception below
 - SQLite3
 - OpenSSL (libcrypto), or the supported Mbed TLS backend
 - nlohmann/json
@@ -138,6 +138,13 @@ For static linkage, use a separate build directory and `-DBUILD_SHARED_LIBS=OFF`
 For Apple Silicon, use the `arm64-osx` triplet for all dependencies and set `-DCMAKE_OSX_ARCHITECTURES=arm64` and `-DVCPKG_TARGET_TRIPLET=arm64-osx`. Use a separate build directory and installation prefix. The static RomM build (`-DBUILD_SHARED_LIBS=OFF`) has been successfully cross-compiled on Intel macOS; shared builds and runtime behavior have not yet been tested on Apple Silicon.
 
 ### Mobile and console compilation
+
+The validated Nintendo Switch SDK uses libcurl 7.69.1.
+This older dependency has known upstream security advisories.
+Use the validator with trusted RomM servers and networks.
+Functional compatibility testing is not a security audit.
+See https://curl.se/docs/vuln-7.69.1.html for details.
+
 
 The same engine source is compiled using the appropriate
 platform SDK and compatible dependencies.
@@ -229,8 +236,8 @@ See [romm.h](include/romm/romm.h) for all public declarations and API contracts.
 Validators demonstrate engine compatibility independently
 of an emulator or frontend.
 
-Compiled validators, when available, can be downloaded
-from GitHub Releases.
+Compiled validators are distributed through [GitHub Releases](https://github.com/joonboi/RomM-On-Demand/releases).
+Version 1.0.0 uses engine 1.1.0.
 
 - iOS / iPadOS: IPA, requiring compatible signing.
 - Android: APK, installed on a compatible device.

@@ -66,6 +66,8 @@ python3 - "$stage" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
 names=re.findall(r'ROMM_API\s+[^;]*?\b(romm_\w+)\s*\(', (p/'Headers/romm/romm.h').read_text())
+# The Android trust API is intentionally unavailable on Apple platforms.
+names = [name for name in names if name != 'romm_android_set_ca_bundle']
 assert names
 (p/'consumer.c').write_text('#include "romm/romm.h"\n'+'\n'.join('static __typeof__(&'+n+') volatile p_'+n+' = &'+n+';' for n in names)+'\nint main(void) {\n'+'\n'.join('if (!p_'+n+') return 1;' for n in names)+'\nreturn romm_abi_version() != ROMM_ABI_VERSION;\n}\n')
 PY
