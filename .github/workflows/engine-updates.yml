@@ -1,0 +1,500 @@
+name: Desktop engine updates
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_tag:
+        description: Stable engine release tag
+        required: true
+        default: v1.1.0
+        type: string
+      publish:
+        description: Publish signed update packages
+        required: true
+        default: false
+        type: boolean
+  # Automatic schedule enabled after initial validation.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-engine-updates
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
+      needed: ${{ steps.source.outputs.needed }}
+    steps:
+      - name: Resolve published engine release
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.engine_tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$TAG" ]]; then
+            TAG=$(gh release view \
+              --repo joonboi/RomM-On-Demand \
+              --json tagName --jq .tagName)
+          fi
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          gh release view "$TAG" \
+            --repo joonboi/RomM-On-Demand \
+            --json isDraft,isPrerelease \
+            --jq '(.isDraft == false and .isPrerelease == false)' \
+            | grep -Fx true
+
+          git clone --quiet --no-checkout \
+            https://github.com/joonboi/RomM-On-Demand.git source
+
+          commit=$(git -C source rev-parse "$TAG^{commit}")
+
+          assets=$(gh release view "$TAG" \
+            --repo joonboi/RomM-On-Demand \
+            --json assets --jq '.assets[].name')
+
+          needed=true
+
+          if grep -Fxq manifest.json <<< "$assets" &&
+             grep -Fxq manifest.sig <<< "$assets"; then
+            complete=true
+            for platform in linux-amd64 linux-arm64 windows-amd64 windows-arm64 macos-universal2; do
+              if ! grep -Fxq "RomM-Engine-${TAG#v}-$platform.tar.gz" <<< "$assets"; then
+                complete=false
+              fi
+            done
+
+            if [[ "$complete" == true ]]; then
+              needed=false
+            fi
+          fi
+
+          {
+            echo "needed=$needed"
+            echo "tag=$TAG"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.needed == 'true'
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+            arch: amd64
+            triplet: x64-linux-romm
+            container: ubuntu:22.04
+
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            triplet: arm64-linux-romm
+            container: ubuntu:22.04
+
+          - platform: windows-amd64
+            runner: windows-2022
+            arch: amd64
+            triplet: x64-windows-static-md
+            container: ''
+
+          - platform: windows-arm64
+            runner: windows-11-arm
+            arch: arm64
+            triplet: arm64-windows-static-md
+            container: ''
+
+          - platform: macos-amd64
+            runner: macos-15-intel
+            arch: amd64
+            triplet: x64-osx-romm
+            container: ''
+
+          - platform: macos-arm64
+            runner: macos-15
+            arch: arm64
+            triplet: arm64-osx-romm
+            container: ''
+
+    runs-on: ${{ matrix.runner }}
+
+    container: ${{ matrix.container || null }}
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      ENGINE_TAG: ${{ needs.resolve.outputs.tag }}
+      ENGINE_COMMIT: ${{ needs.resolve.outputs.commit }}
+      PLATFORM: ${{ matrix.platform }}
+      TRIPLET: ${{ matrix.triplet }}
+      VCPKG_DISABLE_METRICS: 1
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+
+    steps:
+      - name: Prepare Linux build environment
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential git curl ca-certificates \
+            zip unzip tar pkg-config python3 python3-pip \
+            ninja-build autoconf automake libtool \
+            file binutils linux-libc-dev perl python3-venv
+
+          python3 -m pip install 'cmake>=3.20,<4'
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+
+      - name: Select native Windows Python
+        if: runner.os == 'Windows'
+        run: |
+          python -c 'import platform; print(platform.machine())'
+          echo "ROMM_PYTHON=python" >> "$GITHUB_ENV"
+
+
+      - name: Prepare Windows compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/setup-msvc.ps1 `
+            -Architecture ${{ matrix.arch }} `
+            -HostArchitecture ${{ matrix.arch }}
+
+      - name: Retrieve exact engine source
+        run: |
+          git clone --quiet --no-checkout \
+            https://github.com/joonboi/RomM-On-Demand.git \
+            engine-source
+
+          git -C engine-source checkout \
+            --detach "$ENGINE_COMMIT"
+
+          test "$(git -C engine-source rev-parse HEAD)" \
+            = "$ENGINE_COMMIT"
+
+      - name: Restore compiled dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: engine-deps-${{ matrix.platform }}-${{ hashFiles('packaging/common/vcpkg-revision.txt', 'packaging/common/build-engine-dependencies.sh', 'packaging/engine/triplets/*.cmake') }}
+
+      - name: Build or restore engine dependencies
+        run: |
+          bash packaging/common/build-engine-dependencies.sh \
+            "${{ matrix.arch }}"
+
+      - name: Compile and verify shared engine
+        run: |
+          bash packaging/engine/build-native.sh
+
+      - name: Sign native macOS library
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - engine-runtime/libromm.1.dylib
+          codesign --verify --strict engine-runtime/libromm.1.dylib
+          sums=$(mktemp)
+          (
+            cd engine-runtime
+            find . -type f ! -name SHA256SUMS -print0 |
+              xargs -0 shasum -a 256
+          ) > "$sums"
+          mv "$sums" engine-runtime/SHA256SUMS
+
+      - name: Upload validated runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-runtime-${{ matrix.platform }}
+          path: engine-runtime/
+          if-no-files-found: error
+          retention-days: 14
+
+  universal:
+    needs: [resolve, build]
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-runtime-macos-*
+          path: native
+
+      - name: Validate and merge macOS runtimes
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+
+          intel=native/engine-runtime-macos-amd64
+          arm=native/engine-runtime-macos-arm64
+          output=universal
+
+          for source in "$intel" "$arm"; do
+            grep -Fx "engine_tag=$TAG" "$source/source-revisions.txt"
+            grep -Fx "engine_commit=$COMMIT" "$source/source-revisions.txt"
+            (cd "$source" && shasum -a 256 -c SHA256SUMS)
+          done
+
+          mkdir -p "$output/licenses"
+
+          lipo -create \
+            "$intel/libromm.1.dylib" \
+            "$arm/libromm.1.dylib" \
+            -output "$output/libromm.1.dylib"
+
+          lipo -verify_arch x86_64 arm64 "$output/libromm.1.dylib"
+
+          codesign --force --sign - "$output/libromm.1.dylib"
+          codesign --verify --strict "$output/libromm.1.dylib"
+
+          cp "$intel/licenses/"* "$output/licenses/"
+
+          for license in "$arm/licenses/"*; do
+            name="${license##*/}"
+            if [[ -f "$output/licenses/$name" ]]; then
+              if ! cmp -s "$license" "$output/licenses/$name"; then
+                cp "$license" "$output/licenses/arm64-$name"
+              fi
+            else
+              cp "$license" "$output/licenses/$name"
+            fi
+          done
+
+          printf 'engine_tag=%s\nengine_commit=%s\nplatform=macos-universal2\n' \
+            "$TAG" "$COMMIT" > "$output/source-revisions.txt"
+
+          sums=$(mktemp)
+          (
+            cd "$output"
+            find . -type f ! -name SHA256SUMS -print0 |
+              xargs -0 shasum -a 256
+          ) > "$sums"
+          mv "$sums" "$output/SHA256SUMS"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-runtime-macos-universal2
+          path: universal/
+          if-no-files-found: error
+
+  sign:
+    needs: [resolve, build, universal]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-runtime-*
+          path: native
+
+      - name: Validate all native artifacts
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+
+          mkdir input
+
+          for platform in linux-amd64 linux-arm64 windows-amd64 windows-arm64 macos-universal2; do
+            source="native/engine-runtime-$platform"
+
+            grep -Fx "engine_tag=$TAG" "$source/source-revisions.txt"
+            grep -Fx "engine_commit=$COMMIT" "$source/source-revisions.txt"
+
+            (cd "$source" && sha256sum -c SHA256SUMS)
+
+            mv "$source" "input/$platform"
+          done
+
+      - name: Package and sign validated engine runtimes
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          UPDATE_PUBLIC_KEY: ${{ vars.ROMM_UPDATE_PUBLIC_KEY_HEX }}
+          ENGINE_SIGNING_KEY: ${{ secrets.ROMM_ENGINE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+
+          test -n "$ENGINE_SIGNING_KEY"
+          test -n "$UPDATE_PUBLIC_KEY"
+
+          printf '%s\n' "$ENGINE_SIGNING_KEY" > "$key"
+
+          python3 scripts/package-engine-release.py \
+            --version "${TAG#v}" \
+            --commit "$COMMIT" \
+            --input input \
+            --output signed \
+            --signing-key "$key" \
+            --trust-anchor "$UPDATE_PUBLIC_KEY"
+
+          (cd signed && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-engine-updates
+          path: signed/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    permissions:
+      contents: write
+    needs: [resolve, sign]
+    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'schedule' || inputs.publish == true)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-engine-updates
+          path: signed
+
+      - name: Publish verified engine update packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          UPDATE_PUBLIC_KEY: ${{ vars.ROMM_UPDATE_PUBLIC_KEY_HEX }}
+        run: |
+          set -euo pipefail
+
+          repo=joonboi/RomM-On-Demand
+
+          test -n "$GH_TOKEN"
+
+          (cd signed && sha256sum -c SHA256SUMS)
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest = json.loads(
+              Path("signed/manifest.json").read_text()
+          )
+
+          assert manifest["engine"]["version"] == os.environ["TAG"][1:]
+          assert manifest["engine"]["source_commit"] == os.environ["COMMIT"]
+
+          key = bytes.fromhex(os.environ["UPDATE_PUBLIC_KEY"])
+          assert len(key) == 32
+
+          Path("public.der").write_bytes(
+              bytes.fromhex("302a300506032b6570032100") + key
+          )
+          PY
+
+          openssl pkeyutl -verify -rawin \
+            -pubin -keyform DER \
+            -inkey public.der \
+            -in signed/manifest.json \
+            -sigfile signed/manifest.sig
+
+          remote=$(git ls-remote \
+            "https://github.com/$repo.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}")
+
+          actual=$(awk '/\^\{\}$/ {print $1}' <<< "$remote")
+
+          if [[ -z "$actual" ]]; then
+            actual=$(awk '{print $1}' <<< "$remote")
+          fi
+
+          test "$actual" = "$COMMIT"
+
+          gh release view "$TAG" --repo "$repo" \
+            --json isDraft,isPrerelease \
+            --jq '(.isDraft == false and .isPrerelease == false)' |
+            grep -Fx true
+
+          mkdir existing
+
+          assets=$(gh release view "$TAG" --repo "$repo" \
+            --json assets --jq '.assets[].name')
+
+          if grep -Fxq manifest.sig <<< "$assets"; then
+            echo "Existing signed publication found; refusing replacement."
+            exit 1
+          fi
+
+          if grep -Fxq SHA256SUMS <<< "$assets"; then
+            gh release download "$TAG" --repo "$repo" \
+              --pattern SHA256SUMS --dir existing
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          sums = {}
+
+          for source in [
+              Path("existing/SHA256SUMS"),
+              Path("signed/SHA256SUMS"),
+          ]:
+              if not source.exists():
+                  continue
+              for line in source.read_text().splitlines():
+                  digest, filename = line.split(maxsplit=1)
+                  sums[filename.lstrip("*")] = digest
+
+          Path("SHA256SUMS").write_text(
+              "".join(f"{digest}  {name}\n"
+                      for name, digest in sorted(sums.items()))
+          )
+          PY
+
+          gh release view "$TAG" --repo "$repo" \
+            --json body --jq .body > release-notes.md
+
+          note="**Note:** The \`RomM-Engine-*.tar.gz\` packages are not intended for standalone use."
+
+          if ! grep -Fxq "$note" release-notes.md; then
+            printf '\n%s\n' "$note" >> release-notes.md
+          fi
+
+          gh release upload "$TAG" --repo "$repo" \
+            signed/RomM-Engine-*.tar.gz --clobber
+
+          gh release upload "$TAG" --repo "$repo" \
+            SHA256SUMS --clobber
+
+          gh release edit "$TAG" --repo "$repo" \
+            --notes-file release-notes.md
+
+          gh release upload "$TAG" --repo "$repo" \
+            signed/manifest.json --clobber
+
+          # Publish the signature last to complete the update.
+          gh release upload "$TAG" --repo "$repo" \
+            signed/manifest.sig
+
+          echo "Engine update publication complete."
