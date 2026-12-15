@@ -37,11 +37,6 @@ Windows ARM64 and Apple Silicon still require native hardware validation.
 The Android implementation is potentially compatible with other
 ARM64 phones, tablets, handhelds and Android-based devices.
 
-Apple TV, PlayStation 3, Wii U and Xbox platforms are potential
-additional targets.
-
-The public engine ABI version is 1.
-
 ## Getting started
 
 RomM-On-Demand is distributed as source code. Developers
