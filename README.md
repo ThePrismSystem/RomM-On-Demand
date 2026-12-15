@@ -31,6 +31,35 @@ mobile and console platforms.
 | Android | ARM64 |
 | Nintendo Switch | ARM64 |
 
+## Screenshots
+
+The standalone validators demonstrate native RomM connectivity,
+library access and on-demand ROM streaming on compatible devices.
+
+### Nintendo Switch
+
+<p align="center">
+  <img src="assets/screenshots/switch-streaming.jpg" width="80%" alt="Nintendo Switch streaming">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/switch-initialization.jpg" width="48%" alt="Nintendo Switch initialization">
+  <img src="assets/screenshots/switch-library.jpg" width="48%" alt="Nintendo Switch library browsing">
+</p>
+
+### Android — Meta Quest 3
+
+<p align="center">
+  <img src="assets/screenshots/android-quest3.png" width="65%" alt="Android validator on Meta Quest 3">
+</p>
+
+### iOS and iPadOS
+
+<p align="center">
+  <img src="assets/screenshots/iphone.png" width="30%" alt="iPhone validator">
+  <img src="assets/screenshots/ipad.png" width="60%" alt="iPad validator">
+</p>
+
 ## Getting started
 
 RomM-On-Demand is distributed as source code. Developers
