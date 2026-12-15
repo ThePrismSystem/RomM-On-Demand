@@ -4,7 +4,7 @@ cd "$(git rev-parse --show-toplevel)"
 target="${1:?Usage: build-console-engine.sh TARGET TOOLCHAIN [extra CMake options]}"
 toolchain="${2:?Specify an SDK CMake toolchain file}"
 shift 2
-case "$target" in switch|ps3) ;; *) echo "Unsupported target: $target" >&2; exit 2;; esac
+case "$target" in switch) ;; *) echo "Unsupported target: $target" >&2; exit 2;; esac
 test -f "$toolchain"
 
 platform_args=()

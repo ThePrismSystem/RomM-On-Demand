@@ -1,2 +1,0 @@
-Original commit: 5e846174a7b92b83dab07e7647cdc9d68200ee9f
-Original path: ios-validator

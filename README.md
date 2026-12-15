@@ -22,20 +22,14 @@ The library supports shared and static builds. The host application provides the
 RomM-On-Demand uses one shared C++ engine across desktop,
 mobile and console platforms.
 
-| Platform | Architectures | Validation history |
-| --- | --- | --- |
-| Linux | AMD64, ARM64 | Tested on Ubuntu and Raspberry Pi OS |
-| Windows 10+ | AMD64, ARM64 | AMD64 tested; ARM64 static build verified |
-| macOS 13+ | Intel, Apple Silicon | Intel tested; ARM64 static build verified |
-| iOS / iPadOS | ARM64 | Engine 1.1.0 tested on iPhone and iPad |
-| Android | ARM64 | Engine 1.1.0 tested on Meta Quest 3 |
-| Nintendo Switch | ARM64 | Engine 1.1.0 tested on physical hardware |
-
-Engine 1.1.0 passed all 111 Linux AMD64 regression tests. The mobile and console validators passed physical hardware testing. Other desktop results include earlier engine releases.
-Windows ARM64 and Apple Silicon still require native hardware validation.
-
-The Android implementation is potentially compatible with other
-ARM64 phones, tablets, handhelds and Android-based devices.
+| Platform | Architectures |
+| --- | --- |
+| Linux | AMD64, ARM64 |
+| Windows 10+ | AMD64, ARM64 |
+| macOS 13+ | Intel, Apple Silicon |
+| iOS / iPadOS 17+ | ARM64 |
+| Android | ARM64 |
+| Nintendo Switch | ARM64 |
 
 ## Getting started
 
@@ -112,11 +106,11 @@ cmake --install build/windows-shared --config Release --prefix "$HOME/RomM-SDK"
 
 For static RomM linkage, use a separate build directory and `-DBUILD_SHARED_LIBS=OFF`. The x64-windows triplet still uses shared third-party dependencies. Deploy the required dependency DLLs and MSVC runtime alongside the application or in an appropriate runtime search path. Shared RomM consumers also need romm.dll; the .lib produced by a shared build is its import library.
 
-For Windows ARM64, install the same dependencies using the `arm64-windows` triplet, select `-A ARM64` and set `-DVCPKG_TARGET_TRIPLET=arm64-windows`. Use a separate build directory and installation prefix. The static RomM build (`-DBUILD_SHARED_LIBS=OFF`) has been compiled successfully for ARM64; shared builds and runtime behavior have not yet been tested. Install the ARM64 C++ build tools in Visual Studio or Build Tools first.
+For Windows ARM64, install the same dependencies using the `arm64-windows` triplet, select `-A ARM64` and set `-DVCPKG_TARGET_TRIPLET=arm64-windows`. Use a separate build directory and installation prefix. Use `-DBUILD_SHARED_LIBS=OFF` for the available ARM64 static build configuration. Install the ARM64 C++ build tools in Visual Studio or Build Tools first.
 
 ### macOS
 
-Install Xcode Command Line Tools, CMake, Git and a bootstrapped vcpkg checkout. The following is the tested Intel macOS configuration:
+Install Xcode Command Line Tools, CMake, Git and a bootstrapped vcpkg checkout. For Intel macOS:
 
 ```sh
 VCPKG="$HOME/Projects/vcpkg"
@@ -128,9 +122,9 @@ cmake --build build/macos-shared --config Release --parallel 2
 cmake --install build/macos-shared --config Release --prefix "$HOME/RomM-SDK"
 ```
 
-For static linkage, use a separate build directory and `-DBUILD_SHARED_LIBS=OFF`. The tested x64-osx triplet links third-party libraries statically. Shared library consumers must arrange for the installed RomM dylib to be available through their application runtime search paths.
+For static linkage, use a separate build directory and `-DBUILD_SHARED_LIBS=OFF`. The x64-osx triplet links third-party libraries statically. Shared library consumers must arrange for the installed RomM dylib to be available through their application runtime search paths.
 
-For Apple Silicon, use the `arm64-osx` triplet for all dependencies and set `-DCMAKE_OSX_ARCHITECTURES=arm64` and `-DVCPKG_TARGET_TRIPLET=arm64-osx`. Use a separate build directory and installation prefix. The static RomM build (`-DBUILD_SHARED_LIBS=OFF`) has been successfully cross-compiled on Intel macOS; shared builds and runtime behavior have not yet been tested on Apple Silicon.
+For Apple Silicon, use the `arm64-osx` triplet for all dependencies and set `-DCMAKE_OSX_ARCHITECTURES=arm64` and `-DVCPKG_TARGET_TRIPLET=arm64-osx`. Use a separate build directory and installation prefix. Use `-DBUILD_SHARED_LIBS=OFF` for the available Apple Silicon static build configuration.
 
 ### Mobile and console compilation
 
@@ -188,7 +182,7 @@ Include `<romm/romm.h>` from C or C++. The API uses opaque engine pointers, nume
 
 A typical integration follows this lifecycle:
 
-1. Create an engine using an application-owned writable state directory and an optional JSON array of supported platform slugs. NULL exposes all platforms; an empty array exposes none. For example, a PSP emulator can pass `["psp"]`.
+1. Create an engine using an application-owned writable state directory and an optional JSON array of supported platform slugs. NULL exposes all platforms; an empty array exposes none. Applications may specify the platform slugs they support.
 2. Probe the server protocol with `romm_engine_probe_protocol`. Require explicit user approval for HTTP. Configure saved credentials using `romm_engine_configure`, or use `romm_engine_configure_session` for host-managed credentials.
 3. Connect with `romm_engine_connect(engine, 1)` to synchronize the catalog. Passing zero reuses existing catalog metadata when available.
 4. Enumerate available files with `romm_engine_list_files`. Parse the JSON metadata and select the desired file_id.

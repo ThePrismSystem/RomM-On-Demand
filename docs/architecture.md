@@ -1,82 +1,45 @@
-# Native engine architecture
+# Engine architecture
 
-## Purpose
+RomM-On-Demand is a native C++17 library that provides
+on-demand access to ROMs hosted on a RomM server.
 
-The native C++ engine is the intended primary public implementation
-of RomM OnDemand. The existing Python engine remains the behavioral
-reference until native parity is established.
+## Components
 
-## Requirements
+- HTTP transport and RomM API client.
+- SQLite catalog storage and synchronization.
+- Settings and encrypted credential storage.
+- Concurrent request scheduling.
+- Bounded RAM block cache.
+- Progressive downloading and read-ahead.
+- Random-access file handles.
+- C-compatible public API.
 
-- C++17 implementation.
-- C99-compatible public API.
-- Static and shared library builds.
-- No Python runtime dependency.
-- No FUSE, WinFsp or macFUSE dependency in the engine.
-- No graphical interface or service manager dependency.
-- MIT license for project-owned source.
-- UTF-8 public strings and 64-bit file identifiers and offsets.
+## Streaming
 
-## Proposed internal components
+Applications open a ROM using its catalog file identifier and
+request data at specific offsets. The engine retrieves and caches
+the required blocks, allowing applications to access remote files
+without first downloading their complete contents.
 
-- HTTP transport and RomM API client
-- SQLite catalog and synchronization
-- Settings and credential vault
-- Request scheduler
-- Bounded RAM block cache
-- Progressive downloader
-- Rolling read-ahead
-- Virtual library and file handles
-- Engine lifecycle
-- Public C API
+Foreground reads are prioritized while background downloading
+can populate the cache progressively.
 
-## Compatibility requirements
+## Application integration
 
-Preserve the reference implementation's behavior, including:
+The engine does not provide emulation, a graphical interface,
+a mounted filesystem or a service manager.
 
-- File-ID-based content requests.
-- HTTP range, ETag and content-length validation.
-- Foreground priority and reserved request capacity.
-- Background fairness and cancellation.
-- Progressive activation thresholds.
-- Oversized-file rolling read-ahead.
-- Platform filtering.
-- Multi-file virtual directory structure.
-- Deferred publication of changed catalogs.
-- Preservation of unchanged cached content.
-- Authenticated credential encryption.
-- Orderly concurrent shutdown.
+Host applications manage their own user interface, platform
+integration and emulation logic.
 
-Evaluate compatibility with existing JSON settings, SQLite schema
-version 1 and the ROMM1 credential vault format.
+The public API uses opaque handles, explicit result codes,
+caller-owned buffers and UTF-8 strings.
 
-## Public API contract
+See [romm.h](../include/romm/romm.h) for the API contract and
+[building-engine.md](building-engine.md) for compilation instructions.
 
-The public API uses opaque engine handles and explicit result codes.
-Consumers own read buffers. C++ exceptions must never escape the
-C boundary.
+## Dependencies
 
-Future metadata enumeration should use stable snapshots or explicit
-copy operations, not borrowed pointers into mutable catalogs.
-
-Lifecycle, connection management, catalog enumeration, refresh,
-virtual file access, statistics and shutdown will be exposed as
-their implementations become available.
-
-Destroying an engine must require the consumer to stop issuing new
-calls. Concurrent shutdown behavior must be documented and tested.
-
-## Portability
-
-HTTP, database and cryptographic dependencies remain internal.
-Platform-specific filesystem and service integration belong in
-standalone application adapters.
-
-Desktop and restricted-platform compatibility must be established
-through compilation and runtime testing, not assumed.
-
-## Current implementation status
-
-Initial ABI and build infrastructure only. Streaming, credentials,
-catalogs and engine lifecycle are not implemented in this native
-development checkpoint.
+HTTP, database and cryptographic implementations are managed
+within the engine. Applications may use compatible platform
+dependencies and choose static or shared linkage where supported.

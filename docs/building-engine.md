@@ -96,17 +96,17 @@ and compatible dependency packages.
 
 Use an Apple iPhoneOS SDK and compatible ARM64 dependencies.
 
-The validated reference configuration uses Apple SecTrust
+The reference configuration uses Apple SecTrust
 for certificate verification.
 
 See scripts/build-ios-engine.sh for the existing reference
-dependency configuration and internal packaging procedure.
+dependency configuration and packaging procedure.
 
 ### Android
 
 Use the Android NDK and the desired supported ABI.
 
-The validated ARM64 configuration uses an application-provided
+The ARM64 configuration uses an application-provided
 trusted CA bundle through the engine API.
 
 See scripts/build-android-engine.sh for the reference build.
@@ -115,7 +115,7 @@ See scripts/build-android-engine.sh for the reference build.
 
 Use the devkitA64/libnx toolchain and compatible dependencies.
 
-The validated reference configuration uses Mbed TLS and the
+The reference configuration uses Mbed TLS and the
 native libnx SQLite VFS.
 
 See:
@@ -125,10 +125,6 @@ See:
 - scripts/build-console-engine.sh
 - scripts/build-console-validator.sh
 
-### Future platforms
-
-Additional platform configurations must extend the shared
-engine source rather than introduce independent engine forks.
 
 ## Regression testing
 
@@ -149,8 +145,7 @@ The public engine is distributed as source code.
 
 Optional compiled validators are separate applications.
 
-Platform packaging scripts remain available as reference
-implementations and for internal development.
+Platform packaging scripts are available as reference implementations.
 
 RomM-On-Demand Desktop retains its independently updatable
 precompiled engine distribution.
