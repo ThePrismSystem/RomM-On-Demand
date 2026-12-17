@@ -16,7 +16,7 @@ namespace romm {
 // Downloaded blocks kept on local storage, one file per block, so they outlive the process.
 //
 // Everything lives in `<directory>/romm-cache-v1`, one directory per RomM file identity (file id,
-// size, block size and the catalog's modification stamp), so a file that changes on the server
+// size, block size and the file's modification time on the server), so a file that changes on the server
 // never meets its old blocks. Blocks are written to a temporary name and renamed, so a block file
 // that exists is complete. The block read longest ago is deleted first when the cache is full.
 class DiskCache {

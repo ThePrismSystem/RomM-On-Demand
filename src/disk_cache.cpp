@@ -21,7 +21,9 @@ std::uint64_t fnv1a(const std::string& s) {
     return h;
 }
 std::string stamp(const DiskCache::Json& file) {
-    for (auto key : {"updated_at", "last_modified"}) {
+    // The server file's modification time first: updated_at also changes when RomM merely
+    // rewrites the catalog row, for example during a library rescan.
+    for (auto key : {"last_modified", "updated_at"}) {
         auto i = file.find(key);
         if (i != file.end() && i->is_string() && !i->get<std::string>().empty())
             return i->get<std::string>();

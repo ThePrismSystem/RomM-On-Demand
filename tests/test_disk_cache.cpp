@@ -224,3 +224,17 @@ TEST_F(DiskCacheTest, EraseDirectoryRemovesTheCacheFolder) {
     EXPECT_FALSE(fs::exists(dir / DiskCache::folder));
     EXPECT_TRUE(fs::exists(dir / "keep.txt"));
 }
+TEST_F(DiskCacheTest, KeepsDataWhenOnlyTheCatalogRowWasTouched) {
+    file["last_modified"] = "2025-06-01T00:00:00";
+    auto cache = open();
+    cache->write(7, 0, bytes("abcd"), false);
+    cache->flush();
+    auto rescanned = file;
+    rescanned["updated_at"] = "2026-03-01T00:00:00";
+    cache->attach(rescanned);
+    EXPECT_TRUE(cache->contains(7, 0));
+    auto replaced = rescanned;
+    replaced["last_modified"] = "2026-03-01T00:00:00";
+    cache->attach(replaced);
+    EXPECT_FALSE(cache->contains(7, 0));
+}
