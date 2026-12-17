@@ -61,6 +61,7 @@ add_library(
     src/catalog.cpp
     src/catalog_sync.cpp
     src/streaming.cpp
+    src/disk_cache.cpp
 )
 
 if(ROMM_CRYPTO_MBEDTLS)
@@ -170,6 +171,7 @@ if(ROMM_BUILD_TESTS)
         tests/test_catalog.cpp
         tests/test_catalog_sync.cpp
         tests/test_streaming.cpp
+        tests/test_disk_cache.cpp
     )
 
     target_include_directories(
