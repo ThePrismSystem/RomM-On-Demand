@@ -184,9 +184,26 @@ if(ROMM_BUILD_TESTS)
         romm_http GTest::gtest_main
     )
 
+    # The Android kit's native glue, which has no Android dependency outside the JNI file.
+    add_executable(
+        romm_kit_native_tests
+        android/native/RomMEngine.cpp
+        android/native/RomMStreamStats.cpp
+        android/native/tests/RomMEngineTest.cpp
+        android/native/tests/RomMStreamStatsTest.cpp
+    )
+
+    target_include_directories(romm_kit_native_tests PRIVATE android/native)
+
+    target_link_libraries(
+        romm_kit_native_tests PRIVATE
+        romm GTest::gtest_main
+    )
+
     include(GoogleTest)
     gtest_discover_tests(romm_http_tests)
     gtest_discover_tests(romm_cpp_tests)
+    gtest_discover_tests(romm_kit_native_tests)
 
     add_executable(
         romm_c_test

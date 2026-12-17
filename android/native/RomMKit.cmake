@@ -12,6 +12,11 @@ function(romm_kit_add target libromm)
   set(kit "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
   add_library(romm_engine SHARED IMPORTED)
   set_target_properties(romm_engine PROPERTIES IMPORTED_LOCATION "${libromm}")
+  target_sources(${target} PRIVATE
+    "${kit}/RomMEngine.cpp"
+    "${kit}/RomMJni.cpp"
+    "${kit}/RomMStreamStats.cpp"
+  )
   target_include_directories(${target} PRIVATE "${kit}/../../include" "${kit}")
   target_link_libraries(${target} PRIVATE romm_engine)
 endfunction()
