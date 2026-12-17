@@ -515,3 +515,32 @@ TEST(StoredStreaming, FileStatsReportStorage) {
     other->read(s.file, 0, 32);
     EXPECT_EQ(other->file_stats(7)["disk_hits"], 8);
 }
+TEST(StoredProgressive, DownloadsAFileThatFitsOnlyInStorage) {
+    Stored s(32, 8, 64);
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    s.disk.flush();
+    for (std::uint64_t b = 0; b < 8; ++b)
+        EXPECT_TRUE(s.disk.contains(7, b)) << b;
+    EXPECT_FALSE(d.downloading(7));
+}
+TEST(StoredProgressive, SkipsBlocksAlreadyInStorage) {
+    Stored s(32, 1024, 64);
+    s.disk.attach(s.file);
+    for (std::uint64_t b = 0; b < 8; ++b)
+        s.disk.write(7, b, s.expected(b * 4, 4), true);
+    s.disk.flush();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_TRUE(s.requested().empty());
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 0);
+}
+TEST(StoredProgressive, RollsWhenTheFileFitsNeitherCache) {
+    Stored s(32, 16, 16);
+    ProgressiveDownloader d(s.cache, 1, 2, true, 64, .25);
+    d.notify_read(s.file, 0, 4);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.requested(), (std::vector<std::string>{"4-7"}));
+}
