@@ -82,6 +82,8 @@ object RomMManager {
 
     val prefs: RomMPrefs by lazy { RomMPrefs(appContext) }
 
+    val context: Context get() = appContext
+
     val isInitialized: Boolean get() = ::host.isInitialized
 
     fun initialize(context: Context, host: RomMHost) {

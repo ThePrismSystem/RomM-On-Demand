@@ -19,6 +19,7 @@
     <string name="romm_server_hint">romm.example.com</string>
     <string name="romm_username">Username</string>
     <string name="romm_password">Password</string>
+    <string name="romm_account">%1$s @ %2$s</string>
     <string name="romm_sign_in">Sign in</string>
     <string name="romm_sign_out">Sign out</string>
     <string name="romm_refresh">Refresh library</string>
@@ -54,4 +55,26 @@
     <string name="romm_storage_cleared">Storage cache cleared</string>
     <string name="romm_storage_clear_failed">Couldn\'t clear the storage cache</string>
     <string name="romm_stream_unavailable">RomM is unreachable. This game can\'t stream right now.</string>
+    <string name="romm_saves_menu">RomM saves</string>
+    <string name="romm_saves_intro">RomM has saves for this game that this device doesn\'t. Choose what to use.</string>
+    <string name="romm_saves_intro_anytime">Choose RomM saves to put on this device.</string>
+    <string name="romm_saves_in_game">In-game save</string>
+    <string name="romm_saves_keep">Keep this device\'s save</string>
+    <string name="romm_saves_no_save">No save</string>
+    <string name="romm_saves_on_device">%1$s (on this device)</string>
+    <string name="romm_saves_states">Save states</string>
+    <string name="romm_saves_slot">Slot %1$d · %2$s</string>
+    <string name="romm_saves_state_note">States made by another emulator version may not load.</string>
+    <string name="romm_saves_unknown_date">Unknown date</string>
+    <string name="romm_saves_use">Use selected</string>
+    <string name="romm_saves_start_without">Start without</string>
+    <string name="romm_saves_replace_title">Replace this device\'s saves?</string>
+    <string name="romm_saves_replace_message">Copies RomM doesn\'t have are uploaded first, so you can switch back later.</string>
+    <string name="romm_saves_replace">Replace</string>
+    <string name="romm_saves_checking">Checking RomM for saves…</string>
+    <string name="romm_saves_nothing">RomM has no saves for this game</string>
+    <string name="romm_saves_applied">RomM saves applied</string>
+    <string name="romm_save_conflict">RomM has a different save for this game. Playing the device\'s save; RomM keeps its copy in the save history.</string>
+    <string name="romm_save_conflict_kept_both">Saves changed both here and on RomM. Uploaded this device\'s save; the other one is still in RomM\'s save history.</string>
+    <string name="romm_sync_failed">Couldn\'t sync saves with RomM. They\'ll upload next time.</string>
 </resources>

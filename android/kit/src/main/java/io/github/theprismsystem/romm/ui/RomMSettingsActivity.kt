@@ -42,6 +42,7 @@ import io.github.theprismsystem.romm.RomMServer
 import io.github.theprismsystem.romm.RomMStatus
 import io.github.theprismsystem.romm.ScanProgress
 import io.github.theprismsystem.romm.StorageLocations
+import io.github.theprismsystem.romm.sync.RomMSaveSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -107,7 +108,7 @@ class RomMSettingsActivity : AppCompatActivity() {
         findViewById<View>(R.id.romm_sign_in_group).isVisible = !signedIn
         findViewById<View>(R.id.romm_signed_in_group).isVisible = signedIn
         status.text = statusText(state)
-        findViewById<TextView>(R.id.romm_account).text = "${prefs.lastUsername} @ ${prefs.lastServer}"
+        findViewById<TextView>(R.id.romm_account).text = getString(R.string.romm_account, prefs.lastUsername, prefs.lastServer)
         showSteps(LibrarySteps.of(state, scan?.overall))
         updateButtons()
     }
@@ -246,7 +247,24 @@ class RomMSettingsActivity : AppCompatActivity() {
             isChecked = prefs.syncStates
             setOnCheckedChangeListener { _, checked -> prefs.syncStates = checked }
         }
-        findViewById<View>(R.id.romm_sync_pending_row).isVisible = false
+        showPending()
+        findViewById<Button>(R.id.romm_sync_now).setOnClickListener {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { RomMSaveSync.catchUp() }
+                showPending()
+            }
+        }
+    }
+
+    private fun showPending() {
+        val pending = RomMSaveSync.pendingCount()
+        findViewById<TextView>(R.id.romm_sync_pending).text = getString(R.string.romm_sync_pending, pending)
+        findViewById<Button>(R.id.romm_sync_now).isEnabled = prefs.hasCredentials && pending > 0
+        val last = prefs.lastSyncStatus
+        findViewById<TextView>(R.id.romm_sync_last).apply {
+            isVisible = last.isNotEmpty()
+            text = getString(R.string.romm_sync_last, last)
+        }
     }
 
     private fun setUpCache() {
