@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package io.github.theprismsystem.romm
+
+import androidx.annotation.Keep
+
+/** The RomM-On-Demand engine, through the kit's native glue (android/native/RomMJni.cpp) in the host's JNI library. */
+@Keep
+object RomMNative {
+    // romm_result_t values used by the Kotlin side.
+    const val OK = 0
+    const val ERROR_AUTHENTICATION = 4
+    const val ERROR_NETWORK = 5
+    const val ERROR_BUFFER_TOO_SMALL = 12
+
+    // romm_protocol_status_t values.
+    const val PROTOCOL_HTTPS_AVAILABLE = 0
+    const val PROTOCOL_HTTP_APPROVAL_REQUIRED = 1
+    const val PROTOCOL_CERTIFICATE_FAILURE = 2
+    const val PROTOCOL_UNAVAILABLE = 3
+
+    @JvmStatic external fun initialize(stateDir: String, platformsJson: String): Int
+
+    @JvmStatic external fun setCaBundle(pem: String): Int
+
+    /** Returns [result, protocol status]. */
+    @JvmStatic external fun probeProtocol(server: String): IntArray
+
+    @JvmStatic external fun configureSession(
+        server: String,
+        username: String,
+        password: String,
+        allowHttp: Boolean,
+    ): Int
+
+    @JvmStatic external fun forgetConnection(): Int
+
+    @JvmStatic external fun connect(synchronize: Boolean): Int
+
+    @JvmStatic external fun disconnect(): Int
+
+    /** Downloads the whole file in the background from the moment the host opens it, and shows it in the stats panel. */
+    @JvmStatic external fun prefetchFile(fileId: Long): Int
+
+    /** Returns [result, published]. */
+    @JvmStatic external fun refreshCatalog(reuseStaged: Boolean): IntArray
+
+    @JvmStatic external fun listFiles(): String?
+
+    /** The `romm://` paths that exist, with their sizes. */
+    @JvmStatic external fun setKnownFiles(paths: Array<String>, sizes: LongArray)
+
+    @JvmStatic external fun getSettings(): String?
+
+    @JvmStatic external fun setSettings(json: String): Int
+
+    @JvmStatic external fun stats(): String?
+
+    /** Catalog file ids opened since the last call. */
+    @JvmStatic external fun takeOpenedFileIds(): LongArray
+
+    @JvmStatic external fun resultString(result: Int): String
+
+    @JvmStatic external fun version(): String
+
+    /** Deletes the storage cache (while connected or not). */
+    @JvmStatic external fun clearStorageCache(): Int
+
+    /** The streaming stats panel for the game being played, one line per row, or null. */
+    @JvmStatic external fun streamingPanel(): String?
+}
