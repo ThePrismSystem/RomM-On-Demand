@@ -574,6 +574,15 @@ romm_result_t romm_engine_read_at(romm_engine_t* e, romm_handle_t h, uint64_t of
         *count = bytes.size();
     });
 }
+romm_result_t romm_engine_prefetch_file(romm_engine_t* e, romm_file_id_t id) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        require_connected(e);
+        e->library->prefetch(id);
+    });
+}
 romm_result_t romm_engine_close_file(romm_engine_t* e, romm_handle_t h) {
     if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;

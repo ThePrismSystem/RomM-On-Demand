@@ -1,7 +1,11 @@
 #include "progressive.hpp"
 #include <gtest/gtest.h>
 #include <atomic>
+#include <functional>
 #include <future>
+#include <mutex>
+#include <string>
+#include <vector>
 using namespace romm;
 namespace {
 using Json = RomMApi::Json;
@@ -35,13 +39,83 @@ struct Fixture {
                  {"size_bytes", 8},
                  {"md5_hash", "e8dc4081b13434b45189a720b77b6818"}};
 };
+// A file of `size` bytes in 4-byte blocks whose server records every requested range.
+struct Wide {
+    explicit Wide(std::uint64_t bytes, std::size_t capacity = 1024)
+        : size(bytes), cache{api, scheduler, 4, capacity, 1, 0} {}
+    static unsigned char at(std::uint64_t i) {
+        return static_cast<unsigned char>('a' + i % 26);
+    }
+    BlockCache::Bytes expected(std::uint64_t offset, std::uint64_t count) const {
+        BlockCache::Bytes out;
+        for (auto i = offset; i < offset + count; ++i)
+            out.push_back(at(i));
+        return out;
+    }
+    std::vector<std::string> requested() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return ranges;
+    }
+    const std::uint64_t size;
+    std::mutex mutex;
+    std::vector<std::string> ranges;
+    std::function<void()> before_response;
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions&) {
+                    auto range = h.at("Range").substr(6);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        ranges.push_back(range);
+                    }
+                    if (before_response)
+                        before_response();
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    for (auto i = start; i <= end; ++i)
+                        r.body.push_back(at(i));
+                    return r;
+                }};
+    RequestScheduler scheduler;
+    BlockCache cache;
+    Json file = {{"file_id", 7}, {"filename", "wide.bin"}, {"size_bytes", size}};
+};
 } // namespace
+TEST(NativeStreaming, ReadFetchesMissingBlocksInOneRequest) {
+    Wide w(32);
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-31"}));
+    EXPECT_EQ(w.cache.stats()["cached_blocks"], 8);
+}
+TEST(NativeStreaming, ReadRequestsOnlyTheBlocksItLacks) {
+    Wide w(32);
+    w.cache.fetch(w.file, 2);
+    EXPECT_EQ(w.cache.read(w.file, 1, 30), w.expected(1, 30));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"8-11", "0-7", "12-31"}));
+}
+TEST(NativeStreaming, ReadSplitsRunsLongerThanTheRunSize) {
+    Wide w(32);
+    w.cache.max_run_bytes = 12;
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-11", "12-23", "24-31"}));
+}
+TEST(NativeStreaming, ReadRunsFitInTheCache) {
+    Wide w(32, 8);
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-7", "8-15", "16-23", "24-31"}));
+    EXPECT_LE(w.cache.stats()["cached_bytes"].get<std::size_t>(), 8u);
+}
 TEST(NativeStreaming, CrossBlockReadAndEOF) {
     Fixture f;
     EXPECT_EQ(f.cache.read(f.file, 2, 5), (BlockCache::Bytes{'c', 'd', 'e', 'f', 'g'}));
     EXPECT_EQ(f.cache.read(f.file, 7, 8), (BlockCache::Bytes{'h'}));
     EXPECT_TRUE(f.cache.read(f.file, 8, 1).empty());
-    EXPECT_EQ(f.requests.load(), 2u);
+    EXPECT_EQ(f.requests.load(), 1u);
     EXPECT_TRUE(f.cache.verify(f.file));
 }
 TEST(NativeStreaming, CacheHit) {
@@ -118,7 +192,7 @@ TEST(NativeProgressive, DownloadsCompleteFile) {
     ProgressiveDownloader d(f.cache, 1, 2);
     d.start(f.file);
     ASSERT_TRUE(wait_idle(d));
-    EXPECT_EQ(f.requests.load(), 2u);
+    EXPECT_EQ(f.requests.load(), 1u);
     EXPECT_TRUE(f.cache.verify(f.file));
     EXPECT_EQ(f.cache.priority_stats()["background"]["downloaded_bytes"], 8);
 }
@@ -142,6 +216,60 @@ TEST(NativeProgressive, DisabledReadAhead) {
     d.start(f.file, 0);
     EXPECT_TRUE(d.idle());
     EXPECT_EQ(f.requests.load(), 0u);
+}
+TEST(NativeProgressive, DownloadsRunsOfBlocks) {
+    Wide w(32);
+    w.cache.max_run_bytes = 16;
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    ASSERT_TRUE(wait_idle(d));
+    // The first and last blocks come first, then the rest in runs of up to 16 bytes.
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-3", "28-31", "4-19", "20-27"}));
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+}
+TEST(NativeProgressive, ContinuesWhereTheGameReads) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    w.before_response = [&] {
+        if (first.exchange(false)) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    entered.get_future().wait();
+    d.notify_read(w.file, 36, 4); // the game read block 9
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested(),
+              (std::vector<std::string>{"0-3", "40-43", "44-47", "48-51", "52-55", "56-59",
+                                        "60-63", "4-7", "8-11", "12-15", "16-19", "20-23",
+                                        "24-27", "28-31", "32-35", "36-39"}));
+}
+TEST(NativeProgressive, KeepsItsOrderWhileTheGameReadsDownloadedData) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    w.cache.fetch(w.file, 9);
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    w.before_response = [&] {
+        if (first.exchange(false)) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    entered.get_future().wait();
+    d.notify_read(w.file, 32, 4); // block 8, and block 9 after it is already downloaded
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "60-63");
 }
 TEST(NativeProgressive, ShutdownPreventsNewJobs) {
     Fixture f;

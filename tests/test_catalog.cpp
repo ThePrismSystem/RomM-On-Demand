@@ -494,6 +494,78 @@ TEST_F(CatalogTest, VirtualLibraryReadsByFileIdentifier) {
     EXPECT_EQ(library.read_at(h, 1, 2), (romm::BlockCache::Bytes{2, 3}));
     library.close_file(h);
 }
+namespace {
+// A server for file 101 (1024 bytes) that counts requests.
+romm::RomMApi counting_api(std::atomic<unsigned>& requests) {
+    return romm::RomMApi("https://example.invalid", "test", "test",
+                         [&requests](const std::string&,
+                                     const std::map<std::string, std::string>& headers,
+                                     const romm::HttpOptions&) {
+                             ++requests;
+                             auto range = headers.at("Range").substr(6);
+                             auto dash = range.find('-');
+                             auto start = std::stoull(range.substr(0, dash)),
+                                  end = std::stoull(range.substr(dash + 1));
+                             romm::HttpResponse r;
+                             r.status = 206;
+                             r.headers["etag"] = "\"test\"";
+                             r.headers["content-range"] = "bytes " + range + "/1024";
+                             r.body.assign(end - start + 1, 0);
+                             return r;
+                         });
+}
+bool wait_until_idle(romm::ProgressiveDownloader& downloader) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!downloader.idle() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return downloader.idle();
+}
+} // namespace
+TEST_F(CatalogTest, VirtualLibraryDownloadsThePlayedGameAsSoonAsItOpens) {
+    populate();
+    romm::Catalog catalog(database);
+    std::atomic<unsigned> requests{0};
+    auto api = counting_api(requests);
+    romm::RequestScheduler scheduler;
+    romm::BlockCache cache(api, scheduler, 4, 4096);
+    romm::ProgressiveDownloader downloader(cache);
+    romm::VirtualLibrary library(catalog, cache, downloader);
+    library.prefetch(101);
+    auto h = library.open_file(101);
+    ASSERT_TRUE(wait_until_idle(downloader));
+    EXPECT_TRUE(cache.contains({101, 255}));
+    library.close_file(h);
+}
+TEST_F(CatalogTest, VirtualLibraryDownloadsThePlayedGameWhenItIsAlreadyOpen) {
+    populate();
+    romm::Catalog catalog(database);
+    std::atomic<unsigned> requests{0};
+    auto api = counting_api(requests);
+    romm::RequestScheduler scheduler;
+    romm::BlockCache cache(api, scheduler, 4, 4096);
+    romm::ProgressiveDownloader downloader(cache);
+    romm::VirtualLibrary library(catalog, cache, downloader);
+    auto h = library.open_file(101);
+    library.prefetch(101);
+    ASSERT_TRUE(wait_until_idle(downloader));
+    EXPECT_TRUE(cache.contains({101, 255}));
+    library.close_file(h);
+}
+TEST_F(CatalogTest, VirtualLibraryLeavesOtherGamesToTheReadThresholds) {
+    populate();
+    romm::Catalog catalog(database);
+    std::atomic<unsigned> requests{0};
+    auto api = counting_api(requests);
+    romm::RequestScheduler scheduler;
+    romm::BlockCache cache(api, scheduler, 4, 4096);
+    romm::ProgressiveDownloader downloader(cache);
+    romm::VirtualLibrary library(catalog, cache, downloader);
+    library.prefetch(102);
+    auto h = library.open_file(101);
+    EXPECT_TRUE(downloader.idle());
+    EXPECT_EQ(requests.load(), 0u);
+    library.close_file(h);
+}
 TEST_F(CatalogTest, VirtualLibraryEmptyFilter) {
     populate();
     romm::Catalog catalog(database);

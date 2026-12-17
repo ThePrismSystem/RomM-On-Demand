@@ -55,6 +55,12 @@ class BlockCache {
                HttpOptions options = {});
     Bytes fetch(const Json&, std::uint64_t, bool background = false,
                 const std::atomic_bool* cancel = nullptr);
+    // Bytes from the start of block `first`: that block alone when it is cached, otherwise it and
+    // the missing blocks after it, up to `last`, downloaded in one request.
+    Bytes fetch_run(const Json&, std::uint64_t first, std::uint64_t last, bool background = false,
+                    const std::atomic_bool* cancel = nullptr);
+    // The most blocks one request may download.
+    std::uint64_t run_blocks() const;
     Bytes read(const Json&, std::uint64_t offset, std::size_t size);
     bool verify(const Json&);
     bool contains(Key);
@@ -64,6 +70,7 @@ class BlockCache {
     Json per_file_stats();
     Json snapshot();
     const std::size_t block_size, max_size;
+    std::size_t max_run_bytes = std::size_t{8} << 20;
 
   private:
     RomMApi& api_;
@@ -96,6 +103,6 @@ class BlockCache {
     Json per_file_stats_locked() const;
     void valid(std::uint64_t);
     void invalidate(std::uint64_t, StreamCode);
-    Bytes once(const Json&, std::uint64_t, bool, const std::atomic_bool*);
+    Bytes once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*);
 };
 } // namespace romm
