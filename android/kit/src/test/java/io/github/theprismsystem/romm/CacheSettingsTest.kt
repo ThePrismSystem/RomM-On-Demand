@@ -49,6 +49,17 @@ class CacheSettingsTest {
     }
 
     @Test
+    fun managerSendsBothCachesToTheEngine() {
+        val sd = "/storage/6B10-F074/Android/data/app/files"
+        val internal = "/storage/emulated/0/Android/data/app/files"
+        assertEquals("$sd/romm-cache", CacheSettings.storageDir(sd, listOf(internal, sd)))
+        assertEquals("$internal/romm-cache", CacheSettings.storageDir(null, listOf(internal, sd)))
+        // A chosen drive that isn't mounted right now stays chosen; the engine runs from RAM until it's back.
+        assertEquals("$sd/romm-cache", CacheSettings.storageDir(sd, listOf(internal)))
+        assertNull(CacheSettings.storageDir(null, emptyList()))
+    }
+
+    @Test
     fun anOldCacheSizeBecomesTheNearestChoiceBelowIt() {
         assertEquals(2, CacheSettings.ramGbFromMib(2048))
         assertEquals(2, CacheSettings.ramGbFromMib(3000))

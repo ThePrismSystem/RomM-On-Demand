@@ -28,6 +28,13 @@ object CacheSettings {
         RAM_CHOICES_GB.lastOrNull { it * MIB_PER_GB <= mib } ?: RAM_CHOICES_GB.first()
 
     /**
+     * The storage cache folder: on the chosen drive, else the first one. A chosen drive that isn't
+     * mounted stays chosen, so its cache is used again once it's back.
+     */
+    fun storageDir(chosen: String?, available: List<String>): String? =
+        (chosen ?: available.firstOrNull())?.let { "$it/romm-cache" }
+
+    /**
      * The host's engine tuning with both caches set. Without a storage folder the storage cache is
      * off (an empty path).
      */
