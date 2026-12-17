@@ -168,6 +168,7 @@ if(ROMM_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_credentials.cpp
         tests/test_catalog.cpp
+        tests/test_catalog_sync.cpp
         tests/test_streaming.cpp
     )
 

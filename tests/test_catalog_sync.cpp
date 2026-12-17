@@ -1,0 +1,113 @@
+#include "catalog_sync.hpp"
+
+#include <gtest/gtest.h>
+#include <openssl/rand.h>
+
+#include <filesystem>
+#include <set>
+#include <string>
+#include <vector>
+
+using romm::Catalog;
+using romm::HttpResponse;
+using romm::RomMApi;
+
+namespace {
+
+HttpResponse response(const std::string& body) {
+    HttpResponse result;
+    result.status = 200;
+    result.body.assign(body.begin(), body.end());
+    return result;
+}
+
+// One available GameCube ROM stored under a "gc" folder, as RomM reports it.
+constexpr const char* GAMECUBE_PAGE = R"({"total":1,"items":[{
+    "id":10,"platform_id":7,"platform_slug":"ngc","platform_fs_slug":"gc",
+    "name":"Game","fs_name":"Game.rvz","fs_path":"roms/gc","full_path":"roms/gc/Game.rvz",
+    "fs_size_bytes":5,"has_file_on_disk":true,"missing_from_fs":false,
+    "files":[{"id":20,"rom_id":10,"file_name":"Game.rvz","file_path":"roms/gc",
+              "full_path":"roms/gc/Game.rvz","file_size_bytes":5}]}]})";
+
+class CatalogSyncTest : public testing::Test {
+  protected:
+    std::filesystem::path directory;
+
+    void SetUp() override {
+        unsigned char bytes[16];
+        ASSERT_EQ(RAND_bytes(bytes, sizeof(bytes)), 1);
+        std::string suffix;
+        constexpr char hex[] = "0123456789abcdef";
+        for (auto byte : bytes) {
+            suffix += hex[byte >> 4];
+            suffix += hex[byte & 15];
+        }
+        directory = std::filesystem::temp_directory_path() / ("romm-sync-test-" + suffix);
+        ASSERT_TRUE(std::filesystem::create_directory(directory));
+    }
+
+    void TearDown() override {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+};
+
+} // namespace
+
+TEST(PlatformSelection, MatchesRomMSlugOrFolderName) {
+    const auto platforms = Catalog::Json::parse(R"([
+        {"id":7,"slug":"ngc","fs_slug":"gc"},
+        {"id":8,"slug":"wii","fs_slug":"wii"},
+        {"id":9,"slug":"nes","fs_slug":"nes"},
+        {"id":11,"slug":"unknown","fs_slug":"ngc"}])");
+
+    const auto selection = romm::select_platforms(platforms, {"ngc", "wii"});
+
+    EXPECT_EQ(selection.ids, (std::vector<std::uint64_t>{7, 8, 11}));
+    EXPECT_EQ(selection.folders, (std::set<std::string>{"gc", "ngc", "wii"}));
+}
+
+TEST(PlatformSelection, SelectsNothingWhenNoPlatformMatches) {
+    const auto platforms = Catalog::Json::parse(R"([{"id":9,"slug":"nes","fs_slug":"nes"}])");
+
+    const auto selection = romm::select_platforms(platforms, {"ngc"});
+
+    EXPECT_TRUE(selection.ids.empty());
+    EXPECT_TRUE(selection.folders.empty());
+}
+
+TEST(PlatformSelection, RejectsMalformedPlatformList) {
+    EXPECT_THROW(romm::select_platforms(Catalog::Json::object(), {"ngc"}), std::runtime_error);
+}
+
+TEST_F(CatalogSyncTest, DownloadsOnlyTheSelectedPlatforms) {
+    std::vector<std::string> urls;
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const auto& url, const auto&, const auto&) {
+                    urls.push_back(url);
+                    return response(GAMECUBE_PAGE);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{7, 8});
+
+    ASSERT_EQ(urls.size(), 1u);
+    EXPECT_NE(urls[0].find("&platform_ids=7&platform_ids=8"), std::string::npos) << urls[0];
+    EXPECT_EQ(catalog.list_files(std::set<std::string>{"gc"}).size(), 1u);
+}
+
+TEST_F(CatalogSyncTest, DownloadsNothingWhenNoPlatformIsSelected) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    ADD_FAILURE() << "unexpected request " << url;
+                    return response(GAMECUBE_PAGE);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{});
+
+    EXPECT_TRUE(catalog.list_files().empty());
+    EXPECT_TRUE(catalog.get_info("last_sync").has_value());
+}
