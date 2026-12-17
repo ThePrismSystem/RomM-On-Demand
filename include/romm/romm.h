@@ -84,6 +84,13 @@ ROMM_API romm_result_t romm_engine_read_at(romm_engine_t* engine, romm_handle_t 
                                            uint64_t offset, void* buffer, size_t size,
                                            size_t* count);
 ROMM_API romm_result_t romm_engine_close_file(romm_engine_t* engine, romm_handle_t handle);
+/* Marks the file about to be played: while it is open, the whole file downloads in the
+ * background from the moment it opens. Each call replaces the previous call's file. */
+ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_file_id_t id);
+/* JSON counters for one file: its bytes in memory, downloads and requests, whether its background
+ * download is running, and the cache's totals. Same buffer protocol as romm_engine_stats. */
+ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
+                                              char* buffer, size_t capacity, size_t* required);
 
 /* Protocol discovery results. */
 typedef int32_t romm_protocol_status_t;

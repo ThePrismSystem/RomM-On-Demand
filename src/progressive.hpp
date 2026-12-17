@@ -5,7 +5,7 @@
 #include <thread>
 #include <memory>
 namespace romm {
-// Fixed worker pool; each worker claims one block at a time.
+// Fixed worker pool; each worker claims a run of consecutive queued blocks at a time.
 class ProgressiveDownloader {
     struct Job {
         BlockCache::Json file;
@@ -68,10 +68,23 @@ class ProgressiveDownloader {
                 j.queue.push_back(b);
         }
     }
+    // Moves the blocks after a read to the front of a whole-file download, unless the block right
+    // after it is already downloaded: then the game is reading data the download already covers.
+    void follow(Job& j, uint64_t last) {
+        auto id = j.file.at("file_id").get<uint64_t>();
+        auto total = 1 + (j.file.at("size_bytes").get<uint64_t>() - 1) / cache_.block_size;
+        auto next = last + 1;
+        if (next >= total || j.queue.empty() || j.queue.front() == next ||
+            cache_.contains({id, next}))
+            return;
+        std::stable_sort(j.queue.begin(), j.queue.end(), [&](uint64_t a, uint64_t b) {
+            return (a + total - next) % total < (b + total - next) % total;
+        });
+    }
     void worker() {
         for (;;) {
             std::shared_ptr<Job> j;
-            uint64_t id = 0, b = 0;
+            uint64_t id = 0, b = 0, last = 0;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [&] {
@@ -100,19 +113,30 @@ class ProgressiveDownloader {
                 cursor_ = id;
                 have_cursor_ = true;
                 j = i->second;
-                b = j->queue.front();
+                b = last = j->queue.front();
                 j->queue.pop_front();
                 j->inflight.insert(b);
+                while (!j->queue.empty() && j->queue.front() == last + 1 &&
+                       last + 1 - b < cache_.run_blocks()) {
+                    j->inflight.insert(++last);
+                    j->queue.pop_front();
+                }
             }
             try {
-                cache_.fetch(j->file, b, true, &j->stop);
+                for (auto next = b; next <= last;) {
+                    auto bytes = cache_.fetch_run(j->file, next, last, true, &j->stop);
+                    if (bytes.empty())
+                        break;
+                    next += (bytes.size() + cache_.block_size - 1) / cache_.block_size;
+                }
             } catch (...) {
                 j->stop = true;
             }
             bool verify = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                j->inflight.erase(b);
+                for (auto k = b; k <= last; ++k)
+                    j->inflight.erase(k);
                 if (j->stop)
                     j->queue.clear();
                 if (j->inflight.empty() && j->queue.empty() && !j->finishing) {
@@ -174,12 +198,20 @@ class ProgressiveDownloader {
     }
     void notify_read(const BlockCache::Json& f, uint64_t offset, size_t size) {
         auto total = f.at("size_bytes").get<uint64_t>();
-        if (!size || offset >= total || total <= cache_.max_size || !window_)
+        if (!size || offset >= total)
             return;
         auto last = (offset + std::min<uint64_t>(size, total - offset) - 1) / cache_.block_size;
         auto id = f.at("file_id").get<uint64_t>();
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_)
+            return;
+        if (total <= cache_.max_size) {
+            auto i = jobs_.find(id);
+            if (i != jobs_.end() && !i->second->stop)
+                follow(*i->second, last);
+            return;
+        }
+        if (!window_)
             return;
         auto i = jobs_.find(id);
         if (i == jobs_.end())
@@ -207,6 +239,12 @@ class ProgressiveDownloader {
     bool idle() {
         std::lock_guard<std::mutex> lock(mutex_);
         return jobs_.empty() && restart_.empty();
+    }
+    // Whether the file's background download is running.
+    bool downloading(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto i = jobs_.find(id);
+        return i != jobs_.end() && !i->second->stop;
     }
     void shutdown() {
         {

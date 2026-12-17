@@ -23,6 +23,7 @@ class VirtualLibrary {
     std::map<uint64_t, Handle> handles_;
     std::map<uint64_t, size_t> active_;
     std::set<uint64_t> progressive_;
+    uint64_t played_ = 0;
     inline static std::mutex handle_id_mutex_;
     inline static uint64_t next_ = 1;
     bool closed_ = false;
@@ -40,7 +41,16 @@ class VirtualLibrary {
         }
         handles_.emplace(h, Handle{id, std::chrono::steady_clock::now(), 0, {}});
         ++active_[id];
+        if (id == played_)
+            download_locked(id);
         return h;
+    }
+
+    void download_locked(uint64_t id) {
+        if (progressive_.count(id) || !settings_.value("enabled", true))
+            return;
+        downloader_.start(files_.at(id), 0);
+        progressive_.insert(id);
     }
 
   public:
@@ -134,6 +144,16 @@ class VirtualLibrary {
             progressive_.erase(id);
             downloader_.stop(id);
         }
+    }
+    // Downloads the whole game while it is open, from the moment it opens, without waiting for
+    // the read thresholds: for the game about to be played.
+    void prefetch(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_)
+            throw std::logic_error("Library closed");
+        played_ = id;
+        if (active_.count(id))
+            download_locked(id);
     }
     bool idle() {
         std::lock_guard<std::mutex> lock(mutex_);

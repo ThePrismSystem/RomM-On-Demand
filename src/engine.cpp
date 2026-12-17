@@ -515,6 +515,26 @@ romm_result_t romm_engine_stats(romm_engine_t* e, char* buffer, size_t capacity,
     });
     return r == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : r;
 }
+romm_result_t romm_engine_file_stats(romm_engine_t* e, romm_file_id_t id, char* buffer,
+                                     size_t capacity, size_t* required) {
+    if (!e || !required || (!buffer && capacity))
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    bool small = false;
+    auto r = protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        require_connected(e);
+        auto stats = e->cache->file_stats(id);
+        stats["downloading"] = e->downloader->downloading(id);
+        auto json = stats.dump();
+        *required = json.size() + 1;
+        if (!buffer || capacity < *required) {
+            small = true;
+            return;
+        }
+        std::memcpy(buffer, json.c_str(), *required);
+    });
+    return r == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : r;
+}
 romm_result_t romm_engine_test_connection(romm_engine_t* e) {
     if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
@@ -572,6 +592,15 @@ romm_result_t romm_engine_read_at(romm_engine_t* e, romm_handle_t h, uint64_t of
         if (!bytes.empty())
             std::memcpy(buffer, bytes.data(), bytes.size());
         *count = bytes.size();
+    });
+}
+romm_result_t romm_engine_prefetch_file(romm_engine_t* e, romm_file_id_t id) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        require_connected(e);
+        e->library->prefetch(id);
     });
 }
 romm_result_t romm_engine_close_file(romm_engine_t* e, romm_handle_t h) {
