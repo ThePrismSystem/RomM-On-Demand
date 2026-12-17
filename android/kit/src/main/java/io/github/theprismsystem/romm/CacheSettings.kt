@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package io.github.theprismsystem.romm
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+/** The RAM and storage cache sizes the player can pick, and the engine settings they become. */
+object CacheSettings {
+    val RAM_CHOICES_GB = listOf(1, 2, 4, 6, 8)
+    val STORAGE_CHOICES_GB = listOf(1, 4, 8, 12, 16, 20)
+    const val DEFAULT_RAM_GB = 2
+    const val DEFAULT_STORAGE_GB = 4
+    const val MIN_STORAGE_GB = 1
+    const val MAX_STORAGE_GB = 20
+    private const val MIB_PER_GB = 1024
+
+    /** A custom storage size typed by the player: a whole number of GB from 1 to 20, else null. */
+    fun parseStorageGb(text: String): Int? =
+        text.trim().toIntOrNull()?.takeIf { it in MIN_STORAGE_GB..MAX_STORAGE_GB }
+
+    /** The largest RAM choice that fits in an older cache size given in MiB. */
+    fun ramGbFromMib(mib: Int): Int =
+        RAM_CHOICES_GB.lastOrNull { it * MIB_PER_GB <= mib } ?: RAM_CHOICES_GB.first()
+
+    /**
+     * The host's engine tuning with both caches set. Without a storage folder the storage cache is
+     * off (an empty path).
+     */
+    fun engineJson(ramGb: Int, storageGb: Int, storageDir: String?, tuning: String): String {
+        val base = Json.parseToJsonElement(tuning).jsonObject
+        val cache = base["cache"]?.jsonObject ?: JsonObject(emptyMap())
+        val disk = buildJsonObject {
+            put("path", storageDir ?: "")
+            put("max_size_mib", storageGb * MIB_PER_GB)
+        }
+        val sized = cache + mapOf("max_size_mib" to JsonPrimitive(ramGb * MIB_PER_GB), "disk" to disk)
+        return JsonObject(base + ("cache" to JsonObject(sized))).toString()
+    }
+}
