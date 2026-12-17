@@ -155,6 +155,7 @@ if(ROMM_BUILD_TESTS)
     add_executable(
         romm_cpp_tests
         tests/test_version.cpp
+        tests/test_engine_disk_cache.cpp
     )
 
     target_link_libraries(

@@ -1,5 +1,6 @@
 #include "romm/romm.h"
 #include "virtual_library.hpp"
+#include "disk_cache.hpp"
 #include "catalog_sync.hpp"
 #include "connection.hpp"
 #include "settings.hpp"
@@ -24,6 +25,8 @@ struct romm_engine {
     Catalog::Platforms staged_platforms;
     std::unique_ptr<RomMApi> api;
     std::unique_ptr<RequestScheduler> scheduler;
+    // Declared before the cache so that it outlives it.
+    std::unique_ptr<DiskCache> disk;
     std::unique_ptr<BlockCache> cache;
     std::unique_ptr<ProgressiveDownloader> downloader;
     std::unique_ptr<VirtualLibrary> library;
@@ -103,6 +106,9 @@ template <class F> romm_result_t protect(F f) noexcept {
         return ROMM_ERROR_INTERNAL;
     }
     return ROMM_ERROR_INTERNAL;
+}
+std::string stored_cache_path(const Settings& settings) {
+    return settings.at("cache").at("disk").at("path").get<std::string>();
 }
 size_t mib(const Settings& s, const char* k) {
     auto n = s.at(k).get<uint64_t>();
@@ -220,7 +226,10 @@ romm_result_t romm_engine_set_settings(romm_engine_t* e, const char* settings_js
         candidate.update(updates, true);
         candidate = normalize_settings(candidate);
 
+        auto old_path = stored_cache_path(e->settings);
         e->settings = SettingsStore(e->root / "config.json").save(candidate);
+        if (!old_path.empty() && old_path != stored_cache_path(e->settings))
+            DiskCache::erase_directory(std::filesystem::u8path(old_path));
     });
 }
 
@@ -235,7 +244,28 @@ romm_result_t romm_engine_reset_settings(romm_engine_t* e) {
         if (e->library)
             throw StateError{};
 
+        auto old_path = stored_cache_path(e->settings);
         e->settings = SettingsStore(e->root / "config.json").save(default_settings());
+        if (!old_path.empty() && old_path != stored_cache_path(e->settings))
+            DiskCache::erase_directory(std::filesystem::u8path(old_path));
+    });
+}
+
+romm_result_t romm_engine_clear_disk_cache(romm_engine_t* e) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+
+    return protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+
+        if (e->disk) {
+            e->disk->clear();
+            return;
+        }
+
+        auto path = stored_cache_path(e->settings);
+        if (!path.empty())
+            DiskCache::erase_directory(std::filesystem::u8path(path));
     });
 }
 
@@ -367,10 +397,19 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         HttpOptions options;
         options.connect_timeout_ms = milliseconds(s["timeout"][0].get<double>());
         options.transfer_timeout_ms = milliseconds(s["timeout"][1].get<double>());
+        ROMM_CONNECT_STAGE("Create storage cache");
+        std::unique_ptr<DiskCache> disk;
+        auto& stored = s.at("disk");
+        auto stored_path = stored.at("path").get<std::string>();
+        if (!stored_path.empty())
+            disk = std::make_unique<DiskCache>(std::filesystem::u8path(stored_path),
+                                               mib(stored, "max_size_mib"),
+                                               block_size_bytes(e->settings));
         ROMM_CONNECT_STAGE("Create block cache");
         auto cache = std::make_unique<BlockCache>(
             *api, *scheduler, block_size_bytes(e->settings), mib(s, "max_size_mib"),
-            s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options);
+            s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options,
+            disk.get());
         auto& a = s["read_ahead"];
         ROMM_CONNECT_STAGE("Create progressive downloader");
         auto downloader = std::make_unique<ProgressiveDownloader>(
@@ -382,6 +421,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
         e->scheduler = std::move(scheduler);
+        e->disk = std::move(disk);
         e->cache = std::move(cache);
         e->downloader = std::move(downloader);
         ROMM_CONNECT_STAGE("Complete connection");
@@ -426,6 +466,7 @@ romm_result_t romm_engine_disconnect(romm_engine_t* e) {
         e->library.reset();
         e->downloader.reset();
         e->cache.reset();
+        e->disk.reset();
         e->scheduler.reset();
         e->api.reset();
     });

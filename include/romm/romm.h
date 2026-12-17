@@ -91,6 +91,9 @@ ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_fil
  * download is running, and the cache's totals. Same buffer protocol as romm_engine_stats. */
 ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
                                               char* buffer, size_t capacity, size_t* required);
+/* Deletes the storage cache: the romm-cache-v1 folder under the cache.disk.path setting, and
+ * nothing else there. Works whether or not the engine is connected. */
+ROMM_API romm_result_t romm_engine_clear_disk_cache(romm_engine_t* engine);
 
 /* Protocol discovery results. */
 typedef int32_t romm_protocol_status_t;
