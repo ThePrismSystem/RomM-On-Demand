@@ -15,7 +15,7 @@ Settings default_settings() {
             "refresh_interval_seconds": 900
         },
         "cache": {
-            "block_size_mib": 1,
+            "block_size_mib": 1.0,
             "max_size_mib": 2048,
             "initial_buffer_blocks": 8,
             "background_workers": 2,
@@ -124,12 +124,22 @@ Settings normalize_settings(const Settings& values) {
     if (cache.at("max_size_mib").get<double>() < cache.at("block_size_mib").get<double>())
         throw std::invalid_argument("Invalid cache capacity");
 
+    block_size_bytes(result);
+
     const auto fraction = cache.at("read_ahead").at("maximum_cache_fraction").get<double>();
 
     if (fraction <= 0 || fraction > 1)
         throw std::invalid_argument("Invalid read-ahead fraction");
 
     return result;
+}
+
+std::size_t block_size_bytes(const Settings& settings) {
+    constexpr double step = 65536;
+    const double steps = settings.at("cache").at("block_size_mib").get<double>() * 1048576 / step;
+    if (!(steps >= 1 && steps <= 65536) || steps != std::floor(steps))
+        throw std::invalid_argument("Block size must be a multiple of 64 KiB, up to 4 GiB");
+    return static_cast<std::size_t>(steps) * static_cast<std::size_t>(step);
 }
 
 SettingsStore::SettingsStore(std::filesystem::path path) : path_(std::move(path)) {
