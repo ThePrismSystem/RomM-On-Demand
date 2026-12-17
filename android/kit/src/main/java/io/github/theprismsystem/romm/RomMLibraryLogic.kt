@@ -61,6 +61,10 @@ object RomMCatalog {
     /** The files a host can open, by file name. */
     fun playable(files: List<RomMFile>, isSupported: (String) -> Boolean): List<RomMFile> =
         files.filter { isSupported(it.filename) }
+
+    /** The files that are games of their own: supported, and not in an update or DLC folder. */
+    fun games(files: List<RomMFile>, isSupported: (String) -> Boolean): List<RomMFile> =
+        playable(files.filter { it.category == null || it.category == "game" }, isSupported)
 }
 
 /** Which RomM file and ROM a game was matched to. */

@@ -329,7 +329,7 @@ object RomMManager {
 
     private fun setFiles(all: List<RomMFile>) {
         files = all
-        catalog = RomMCatalog.playable(all.filter { it.category == null || it.category == "game" }, host::isSupportedFileName)
+        catalog = RomMCatalog.games(all, host::isSupportedFileName)
     }
 
     private fun pushKnownSizes() {

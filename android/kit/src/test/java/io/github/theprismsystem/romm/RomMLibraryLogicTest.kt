@@ -74,6 +74,14 @@ class RomMCatalogTest {
     }
 
     @Test
+    fun gamesLeaveOutUpdatesDlcAndUnsupportedFiles() {
+        val files = RomMCatalog.parse(listing) + RomMFile(15, 7, "Galaxy DLC.wbfs", 1, "wii", category = "dlc") +
+            RomMFile(16, 7, "Galaxy Alt.wbfs", 1, "wii", category = "game")
+        val games = RomMCatalog.games(files) { RomMPaths.hasExtension(it, setOf("rvz", "wbfs")) }
+        assertEquals(listOf(11L, 13L, 16L), games.map { it.fileId })
+    }
+
+    @Test
     fun roundTripsThroughItsStoredForm() {
         val files = RomMCatalog.parse(listing)
         assertEquals(files, RomMCatalog.parse(RomMCatalog.encode(files)))
