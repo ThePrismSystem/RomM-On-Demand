@@ -68,6 +68,8 @@ class BlockCache {
     Json stats();
     Json priority_stats();
     Json per_file_stats();
+    // One file's counters and bytes in memory, with the cache's totals.
+    Json file_stats(std::uint64_t id);
     Json snapshot();
     const std::size_t block_size, max_size;
     std::size_t max_run_bytes = std::size_t{8} << 20;
