@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <atomic>
 #include <functional>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace romm {
@@ -32,10 +33,13 @@ class RomMApi {
 
     Json get_rom(std::uint64_t rom_id) const;
 
-    Json get_roms(std::uint64_t limit = 100, std::uint64_t offset = 0) const;
+    // An empty platform_ids requests every platform.
+    Json get_roms(std::uint64_t limit = 100, std::uint64_t offset = 0,
+                  const std::vector<std::uint64_t>& platform_ids = {}) const;
 
     void for_each_rom(const std::function<void(const Json&)>& callback,
-                      std::uint64_t page_size = 100) const;
+                      std::uint64_t page_size = 100,
+                      const std::vector<std::uint64_t>& platform_ids = {}) const;
 
     std::string content_url(std::uint64_t file_id, const std::string& filename) const;
 

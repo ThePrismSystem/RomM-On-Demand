@@ -59,13 +59,37 @@ static std::string path_for(const Json& r, const Json& f) {
         throw std::runtime_error("Remote path mismatch");
     return path.substr(4);
 }
-Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size) {
+PlatformSelection select_platforms(const Json& platforms, const std::set<std::string>& wanted) {
+    if (!platforms.is_array())
+        throw std::runtime_error("Invalid platform list");
+    PlatformSelection selection;
+    for (const auto& p : platforms) {
+        auto slug = optional(p, "slug");
+        auto folder = optional(p, "fs_slug");
+        bool matches = (slug.is_string() && wanted.count(slug.get<std::string>())) ||
+                       (folder.is_string() && wanted.count(folder.get<std::string>()));
+        if (!matches)
+            continue;
+        selection.ids.push_back(number(p.at("id")).get<std::uint64_t>());
+        if (folder.is_string())
+            selection.folders.insert(folder.get<std::string>());
+    }
+    return selection;
+}
+Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size,
+                                  const std::optional<std::vector<std::uint64_t>>& platform_ids) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
     if (old && *old != identity)
         throw std::runtime_error("Catalog identity mismatch");
     Json roms = Json::array(), files = Json::array();
-    api.for_each_rom(
+    // An empty selection means there is nothing to download.
+    auto for_each_selected_rom = [&](const std::function<void(const Json&)>& callback) {
+        if (!platform_ids || !platform_ids->empty())
+            api.for_each_rom(callback, page_size,
+                             platform_ids.value_or(std::vector<std::uint64_t>{}));
+    };
+    for_each_selected_rom(
         [&](const Json& r) {
             auto id = number(r.at("id"));
             bool available = flag(r, "has_file_on_disk") && !flag(r, "missing_from_fs");
@@ -110,8 +134,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                                  {"crc_hash", optional(f, "crc_hash")},
                                  {"chd_sha1_hash", optional(f, "chd_sha1_hash")}});
             }
-        },
-        page_size);
+        });
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
