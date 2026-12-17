@@ -47,7 +47,8 @@ class RomMCatalogTest {
     private val listing = """
         [
           {"file_id": 11, "rom_id": 5, "filename": "Melee.rvz", "size_bytes": 1459978240,
-           "platform_slug": "ngc", "virtual_path": "/ngc/Melee.rvz", "md5_hash": null},
+           "platform_slug": "ngc", "virtual_path": "/ngc/Melee.rvz", "md5_hash": null,
+           "rom_name": "Super Smash Bros. Melee"},
           {"file_id": 12, "rom_id": 6, "filename": "Manual.pdf", "size_bytes": 1000,
            "platform_slug": "ngc"},
           {"file_id": 13, "rom_id": 7, "filename": "Galaxy.wbfs", "size_bytes": 4699979776,
@@ -64,6 +65,8 @@ class RomMCatalogTest {
         }
         assertEquals(listOf(11L, 13L, 14L), files.map { it.fileId })
         assertEquals(5L, files[0].romId)
+        assertEquals("Super Smash Bros. Melee", files[0].romName)
+        assertEquals(null, files[1].romName)
         assertEquals(4699979776L, files[1].sizeBytes)
         assertEquals("romm://13/Galaxy.wbfs", files[1].path)
         assertEquals(null, files[1].category)

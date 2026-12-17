@@ -434,7 +434,7 @@ Catalog::Json Catalog::list_files(const Platforms& platforms) const {
     std::lock_guard<std::mutex> lock(mutex_);
 
     Statement statement(db_, R"SQL(
-        SELECT files.*, roms.platform_slug
+        SELECT files.*, roms.platform_slug, roms.name AS rom_name
         FROM files
         JOIN roms USING (rom_id)
         WHERE roms.available = 1
@@ -458,7 +458,7 @@ std::optional<Catalog::Json> Catalog::lookup(const std::string& virtual_path,
     std::lock_guard<std::mutex> lock(mutex_);
 
     Statement statement(db_, R"SQL(
-        SELECT files.*, roms.platform_slug
+        SELECT files.*, roms.platform_slug, roms.name AS rom_name
         FROM files
         JOIN roms USING (rom_id)
         WHERE files.virtual_path = ?

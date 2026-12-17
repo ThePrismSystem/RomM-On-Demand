@@ -170,6 +170,19 @@ TEST_F(CatalogTest, FiltersPlatforms) {
     EXPECT_EQ(files[0].at("file_id"), 101);
 }
 
+TEST_F(CatalogTest, ListsEachFilesRomName) {
+    populate();
+
+    romm::Catalog catalog(database);
+
+    const romm::Catalog::Platforms platforms = std::set<std::string>{"nes"};
+
+    const auto files = catalog.list_files(platforms);
+
+    ASSERT_EQ(files.size(), 1u);
+    EXPECT_EQ(files[0].at("rom_name"), "Game A");
+}
+
 TEST_F(CatalogTest, EmptyFilterExposesNothing) {
     populate();
 

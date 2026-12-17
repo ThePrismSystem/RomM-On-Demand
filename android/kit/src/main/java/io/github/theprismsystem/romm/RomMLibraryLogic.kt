@@ -44,6 +44,8 @@ data class RomMFile(
     @SerialName("platform_slug") val platformSlug: String? = null,
     /** RomM's category for a file in a game folder's subfolder, such as "update" or "dlc". */
     val category: String? = null,
+    /** The name RomM shows for the file's game. */
+    @SerialName("rom_name") val romName: String? = null,
 ) {
     val path: String get() = RomMPaths.build(fileId, filename)
 }
