@@ -630,15 +630,15 @@ romm_result_t romm_engine_test_connection(romm_engine_t* e) {
         }
     });
 }
-romm_result_t romm_engine_list_files(romm_engine_t* e, char* buffer, size_t capacity,
-                                     size_t* required) {
+static romm_result_t list_content(romm_engine_t* e, char* buffer, size_t capacity,
+                                  size_t* required, bool include_firmware) {
     if (!e || !required || (!buffer && capacity))
         return ROMM_ERROR_INVALID_ARGUMENT;
     bool small = false;
     auto r = protect([&] {
         std::shared_lock<std::shared_mutex> lock(e->gate);
         require_connected(e);
-        auto json = e->library->list_files().dump();
+        auto json = e->library->list_files(include_firmware).dump();
         *required = json.size() + 1;
         if (!buffer || capacity < *required) {
             small = true;
@@ -648,6 +648,16 @@ romm_result_t romm_engine_list_files(romm_engine_t* e, char* buffer, size_t capa
     });
     return r == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : r;
 }
+romm_result_t romm_engine_list_files(romm_engine_t* e, char* buffer,
+                                     size_t capacity, size_t* required) {
+    return list_content(e, buffer, capacity, required, false);
+}
+
+romm_result_t romm_engine_list_content(romm_engine_t* e, char* buffer,
+                                       size_t capacity, size_t* required) {
+    return list_content(e, buffer, capacity, required, true);
+}
+
 romm_result_t romm_engine_open_file(romm_engine_t* e, romm_file_id_t id, romm_handle_t* out) {
     if (!e || !out)
         return ROMM_ERROR_INVALID_ARGUMENT;

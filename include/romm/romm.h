@@ -74,7 +74,8 @@ ROMM_API romm_result_t romm_engine_refresh_catalog(romm_engine_t* engine, int re
 ROMM_API romm_result_t romm_engine_stats(romm_engine_t* engine, char* buffer, size_t capacity,
                                          size_t* required);
 ROMM_API romm_result_t romm_engine_test_connection(romm_engine_t* engine);
-/* JSON array of visible file metadata. Required includes terminating NUL.
+/* JSON array of visible ROM-backed file metadata. Firmware is excluded.
+ * Required includes terminating NUL.
  * Query with NULL buffer and zero capacity, then allocate and retry. */
 ROMM_API romm_result_t romm_engine_list_files(romm_engine_t* engine, char* buffer, size_t capacity,
                                               size_t* required);
@@ -129,6 +130,13 @@ ROMM_API romm_result_t romm_engine_reset_settings(romm_engine_t* engine);
  * Certificate and hostname verification remain mandatory. */
 ROMM_API romm_result_t romm_android_set_ca_bundle(const char* pem, size_t length);
 #endif
+
+/* JSON array of all visible streamable content, including firmware.
+ * Uses the same buffer protocol and file handles as list_files.
+ * Firmware entries have category "firmware" and no associated rom_id. */
+ROMM_API romm_result_t romm_engine_list_content(romm_engine_t* engine,
+                                                char* buffer, size_t capacity,
+                                                size_t* required);
 
 /* Returns the supported native ABI version. */
 ROMM_API uint32_t romm_abi_version(void);

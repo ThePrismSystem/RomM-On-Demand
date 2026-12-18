@@ -30,6 +30,7 @@ class RomMApi {
     }
 
     Json get_platforms() const;
+    Json get_firmware() const;
 
     Json get_rom(std::uint64_t rom_id) const;
 
@@ -51,7 +52,8 @@ class RomMApi {
     const std::string& username() const noexcept;
 
   private:
-    Json get_json(const std::string& endpoint) const;
+    Json get_json(const std::string& endpoint,
+                  bool optional_resource = false) const;
 
     std::string server_;
     std::string username_;

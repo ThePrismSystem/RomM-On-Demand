@@ -1,4 +1,5 @@
 #include "romm_api.hpp"
+#include "content_id.hpp"
 
 #include <curl/curl.h>
 #include <limits>
@@ -70,7 +71,8 @@ const std::string& RomMApi::username() const noexcept {
     return username_;
 }
 
-RomMApi::Json RomMApi::get_json(const std::string& endpoint) const {
+RomMApi::Json RomMApi::get_json(const std::string& endpoint,
+                                  bool optional_resource) const {
     const auto url = server_ + endpoint;
 
     const std::map<std::string, std::string> headers{{"Accept", "application/json"}};
@@ -91,6 +93,10 @@ RomMApi::Json RomMApi::get_json(const std::string& endpoint) const {
     if (response.status == 401)
         throw AuthenticationError("RomM credentials rejected");
 
+    if (optional_resource &&
+        (response.status == 403 || response.status == 404))
+        return Json::array();
+
     if (response.status != 200)
         throw HttpError("Unexpected RomM HTTP status: " + std::to_string(response.status));
 
@@ -110,6 +116,15 @@ void RomMApi::authenticate() const {
 
 RomMApi::Json RomMApi::get_platforms() const {
     return get_json("/api/platforms");
+}
+
+RomMApi::Json RomMApi::get_firmware() const {
+    const auto firmware = get_json("/api/firmware", true);
+
+    if (!firmware.is_array())
+        throw HttpProtocolError("Invalid RomM firmware response");
+
+    return firmware;
 }
 
 RomMApi::Json RomMApi::get_rom(std::uint64_t rom_id) const {
@@ -180,6 +195,11 @@ std::string RomMApi::content_url(std::uint64_t file_id, const std::string& filen
     if (filename.empty() || filename == "." || filename == ".." ||
         filename.find('\0') != std::string::npos)
         throw HttpError("Invalid content filename");
+
+    if (is_firmware_file_id(file_id))
+        return server_ + "/api/firmware/" +
+               std::to_string(firmware_remote_id(file_id)) +
+               "/content/" + HttpClient::encode_path_segment(filename);
 
     return server_ + "/api/roms/" + std::to_string(file_id) + "/files/content/" +
            HttpClient::encode_path_segment(filename);
