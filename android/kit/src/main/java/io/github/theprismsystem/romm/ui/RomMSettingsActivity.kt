@@ -273,7 +273,13 @@ class RomMSettingsActivity : AppCompatActivity() {
             ram.addView(choiceChip(ram, getString(R.string.romm_cache_gb, gb), gb, gb == prefs.ramCacheGb))
         }
         ram.setOnCheckedStateChangeListener { group, ids ->
-            ids.firstOrNull()?.let { prefs.ramCacheGb = group.findViewById<Chip>(it).tag as Int }
+            ids.firstOrNull()?.let { id ->
+                val gb = group.findViewById<Chip>(id).tag as Int
+                if (gb != prefs.ramCacheGb) {
+                    prefs.ramCacheGb = gb
+                    RomMManager.cacheSettingsChanged()
+                }
+            }
         }
 
         val storage = findViewById<ChipGroup>(R.id.romm_storage_choices)
@@ -294,13 +300,13 @@ class RomMSettingsActivity : AppCompatActivity() {
                 if (custom.text.isNullOrEmpty()) custom.setText(prefs.storageCacheGb.toString())
                 custom.requestFocus()
             } else {
-                prefs.storageCacheGb = tag
+                setStorageCacheGb(tag)
             }
         }
         custom.doAfterTextChanged { text ->
             val gb = CacheSettings.parseStorageGb(text?.toString() ?: "")
             customLayout.error = if (gb == null) getString(R.string.romm_cache_custom_invalid) else null
-            if (gb != null && customLayout.isVisible) prefs.storageCacheGb = gb
+            if (gb != null && customLayout.isVisible) setStorageCacheGb(gb)
         }
 
         showLocations()
@@ -316,6 +322,12 @@ class RomMSettingsActivity : AppCompatActivity() {
                 ).show()
             }
         }
+    }
+
+    private fun setStorageCacheGb(gb: Int) {
+        if (gb == prefs.storageCacheGb) return
+        prefs.storageCacheGb = gb
+        RomMManager.cacheSettingsChanged()
     }
 
     private fun showLocations() {
@@ -341,7 +353,11 @@ class RomMSettingsActivity : AppCompatActivity() {
             )
         }
         group.setOnCheckedChangeListener { radios, id ->
-            radios.findViewById<RadioButton>(id)?.let { prefs.storageLocation = it.tag as String }
+            val path = radios.findViewById<RadioButton>(id)?.tag as String? ?: return@setOnCheckedChangeListener
+            if (path != prefs.storageLocation) {
+                prefs.storageLocation = path
+                RomMManager.cacheSettingsChanged()
+            }
         }
     }
 

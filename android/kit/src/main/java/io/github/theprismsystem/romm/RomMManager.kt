@@ -36,8 +36,12 @@ object RomMManager {
     private const val TAG = "RomM"
     private const val LINE_LENGTH = 64
     private const val SCAN_POLL_MS = 500L
+    private const val CACHE_SETTLE_MS = 1_000L
+    private const val CACHE_RETRY_MS = 5_000L
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val cacheApplier = CacheApplier(scope, CACHE_SETTLE_MS, CACHE_RETRY_MS, ::applyCacheSettings)
 
     private val _status = MutableStateFlow<RomMStatus>(RomMStatus.NotConfigured)
     val status: StateFlow<RomMStatus> = _status
@@ -273,6 +277,27 @@ object RomMManager {
         refreshed
     }
 
+    /** The player changed a cache setting; the engine takes it once they stop changing them. */
+    fun cacheSettingsChanged() = cacheApplier.changed()
+
+    /**
+     * Gives the engine the cache settings; false while a game is reading from RomM. Settings it
+     * can't apply leave it disconnected, so it connects again with them.
+     */
+    private suspend fun applyCacheSettings(): Boolean = withContext(Dispatchers.IO) {
+        val result = engineLock.withLock {
+            if (!connected) return@withLock RomMNative.OK // connecting applies them
+            applyEngineSettings().also {
+                if (it != RomMNative.OK && it != RomMNative.ERROR_INVALID_STATE) {
+                    RomMNative.disconnect()
+                    connected = false
+                }
+            }
+        }
+        if (result != RomMNative.OK && result != RomMNative.ERROR_INVALID_STATE) connect()
+        result != RomMNative.ERROR_INVALID_STATE
+    }
+
     /** Deletes the storage cache; blocking. */
     fun clearStorageCache(): Boolean {
         if (!engineReady) return false
@@ -304,8 +329,8 @@ object RomMManager {
         pushKnownSizes()
     }
 
-    /** The host's tuning with the RAM and storage cache the player chose. */
-    private fun applyEngineSettings() {
+    /** The host's tuning with the RAM and storage cache the player chose; returns the engine's result. */
+    private fun applyEngineSettings(): Int {
         val locations = StorageLocations.list(appContext).map { it.path }
         val settings = CacheSettings.engineJson(
             prefs.ramCacheGb,
@@ -314,7 +339,8 @@ object RomMManager {
             host.engineTuningJson,
         )
         val result = RomMNative.setSettings(settings)
-        if (result != RomMNative.OK) Log.w(TAG, "Settings rejected: ${RomMNative.resultString(result)}")
+        if (result != RomMNative.OK) Log.w(TAG, "Settings not applied: ${RomMNative.resultString(result)}")
+        return result
     }
 
     private fun refreshListing() {

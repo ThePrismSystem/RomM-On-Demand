@@ -9,6 +9,7 @@ import androidx.annotation.Keep
 object RomMNative {
     // romm_result_t values used by the Kotlin side.
     const val OK = 0
+    const val ERROR_INVALID_STATE = 2
     const val ERROR_AUTHENTICATION = 4
     const val ERROR_NETWORK = 5
     const val ERROR_BUFFER_TOO_SMALL = 12
