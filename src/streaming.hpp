@@ -69,6 +69,15 @@ class BlockCache {
     std::uint64_t capacity() const;
     // Lets the storage cache keep a file's blocks. Call it before reading the file.
     void attach(const Json&);
+    // Whether there is a storage cache.
+    bool stores() const {
+        return disk_ != nullptr;
+    }
+    // Moves a stored block to RAM, after the game's own reads from storage. Returns false when that
+    // needs room and `evict` doesn't allow making some.
+    bool load_stored(const Json&, std::uint64_t block, bool evict, const std::atomic_bool* cancel);
+    // The game's reads that are waiting for storage.
+    unsigned storage_reads();
     Bytes read(const Json&, std::uint64_t offset, std::size_t size);
     bool verify(const Json&);
     // Whether a block is in RAM or in the storage cache.
@@ -92,7 +101,8 @@ class BlockCache {
     DiskCache* disk_;
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::set<Key> pending_;
+    std::set<Key> pending_; // on their way to RAM
+    unsigned storage_reads_ = 0;
     std::list<Key> lru_;
     std::map<Key, std::pair<Block, std::list<Key>::iterator>> blocks_;
     std::map<std::uint64_t, std::string> etags_;

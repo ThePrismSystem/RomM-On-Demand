@@ -1,6 +1,6 @@
 #pragma once
 #include <algorithm>
-#include "streaming.hpp"
+#include "stored_loader.hpp"
 #include <deque>
 #include <thread>
 #include <memory>
@@ -24,6 +24,7 @@ class ProgressiveDownloader {
     size_t buffer_, window_;
     uint64_t cursor_ = 0;
     bool have_cursor_ = false;
+    std::unique_ptr<StoredBlockLoader> loader_;
     void start_locked(const BlockCache::Json& f, uint64_t last) {
         auto id = f.at("file_id").get<uint64_t>();
         auto size = f.at("size_bytes").get<uint64_t>();
@@ -186,6 +187,7 @@ class ProgressiveDownloader {
         if (ahead)
             window_ = std::min({maximum, capacity - 1, static_cast<size_t>(capacity * fraction)});
         try {
+            loader_ = std::make_unique<StoredBlockLoader>(cache, window_);
             for (unsigned i = 0; i < workers; ++i)
                 workers_.emplace_back([this] { worker(); });
         } catch (...) {
@@ -197,6 +199,7 @@ class ProgressiveDownloader {
         shutdown();
     }
     void start(const BlockCache::Json& f, uint64_t last = 0) {
+        loader_->read(f, last);
         std::lock_guard<std::mutex> lock(mutex_);
         start_locked(f, last);
     }
@@ -206,6 +209,7 @@ class ProgressiveDownloader {
             return;
         auto last = (offset + std::min<uint64_t>(size, total - offset) - 1) / cache_.block_size;
         auto id = f.at("file_id").get<uint64_t>();
+        loader_->read(f, last);
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_)
             return;
@@ -235,6 +239,7 @@ class ProgressiveDownloader {
         }
     }
     void stop(uint64_t id) {
+        loader_->stop(id);
         std::lock_guard<std::mutex> lock(mutex_);
         restart_.erase(id);
         auto i = jobs_.find(id);
@@ -248,7 +253,7 @@ class ProgressiveDownloader {
     }
     bool idle() {
         std::lock_guard<std::mutex> lock(mutex_);
-        return jobs_.empty() && restart_.empty();
+        return jobs_.empty() && restart_.empty() && loader_->idle();
     }
     // Whether the file's background download is running.
     bool downloading(uint64_t id) {
@@ -265,6 +270,8 @@ class ProgressiveDownloader {
                 p.second->stop = true;
             cv_.notify_all();
         }
+        if (loader_)
+            loader_->shutdown();
         for (auto& t : workers_)
             if (t.joinable())
                 t.join();

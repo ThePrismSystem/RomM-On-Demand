@@ -531,6 +531,9 @@ TEST(NativeStreaming, CancelsActiveRequest) {
 #include <filesystem>
 #include <fstream>
 #include <random>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 namespace {
 namespace fs = std::filesystem;
 struct TempDir {
@@ -562,6 +565,12 @@ struct Stored {
     std::vector<std::string> requested() {
         std::lock_guard<std::mutex> lock(mutex);
         return ranges;
+    }
+    // Puts every block in storage.
+    void store() {
+        for (std::uint64_t b = 0; b * 4 < size; ++b)
+            disk.write(7, b, expected(b * 4, 4), tag, true);
+        disk.flush();
     }
     // The block cache of the next run of the app.
     std::unique_ptr<BlockCache> fresh(std::size_t ram = 1024) {
@@ -722,17 +731,115 @@ TEST(StoredProgressive, DownloadsAFileThatFitsOnlyInStorage) {
         EXPECT_TRUE(s.disk.contains(7, b)) << b;
     EXPECT_FALSE(d.downloading(7));
 }
-TEST(StoredProgressive, SkipsBlocksAlreadyInStorage) {
+TEST(StoredProgressive, LoadsStoredBlocksAheadOfTheReads) {
     Stored s(32, 1024, 64);
-    for (std::uint64_t b = 0; b < 8; ++b)
-        s.disk.write(7, b, s.expected(b * 4, 4), s.tag, true);
-    s.disk.flush();
+    s.store();
     ProgressiveDownloader d(s.cache, 1, 2);
     d.start(s.file);
     ASSERT_TRUE(wait_idle(d));
     EXPECT_TRUE(s.requested().empty());
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 8);
+    EXPECT_EQ(s.cache.read(s.file, 0, 32), s.expected(0, 32));
+    EXPECT_EQ(s.cache.priority_stats()["background"]["disk_hits"], 8);
+    EXPECT_EQ(s.cache.priority_stats()["foreground"]["disk_hits"], 0);
+}
+TEST(StoredProgressive, LoadsTheRestOfTheFileOnlyIntoFreeMemory) {
+    Stored s(32, 16, 64); // room for four of the eight blocks, so it looks one block ahead
+    s.store();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 4);
+    EXPECT_EQ(s.cache.stats()["evictions"], 0);
+}
+TEST(StoredProgressive, FollowsTheReadsWhenMemoryIsFull) {
+    Stored s(32, 16, 64);
+    s.store();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.cache.read(s.file, 20, 4), s.expected(20, 4));
+    d.notify_read(s.file, 20, 4);
+    ASSERT_TRUE(wait_idle(d));
+    auto before = s.cache.priority_stats()["foreground"]["disk_hits"];
+    EXPECT_EQ(s.cache.read(s.file, 24, 4), s.expected(24, 4));
+    EXPECT_EQ(s.cache.priority_stats()["foreground"]["disk_hits"], before);
+    EXPECT_TRUE(s.requested().empty());
+}
+TEST(StoredProgressive, LeavesStoredBlocksAloneWithoutReadAhead) {
+    Stored s(32, 1024, 64);
+    s.store();
+    ProgressiveDownloader d(s.cache, 1, 2, false);
+    d.start(s.file);
+    d.notify_read(s.file, 0, 4);
+    ASSERT_TRUE(wait_idle(d));
     EXPECT_EQ(s.cache.stats()["cached_blocks"], 0);
 }
+TEST(StoredProgressive, StopsLoadingAClosedFile) {
+    Stored s(4096, 8192, 8192);
+    s.store();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    d.stop(7);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_LT(s.cache.stats()["cached_blocks"], 1024);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 1024);
+}
+#ifndef _WIN32
+// A stored block whose read waits until the test lets it finish: a named pipe in place of the file.
+struct SlowBlock {
+    SlowBlock(Stored& s, std::uint64_t block) {
+        for (auto& f : fs::recursive_directory_iterator(s.dir.path))
+            if (f.is_regular_file() && f.path().filename() == std::to_string(block) + ".blk")
+                path = f.path();
+        std::ifstream in(path, std::ios::binary);
+        data.assign(std::istreambuf_iterator<char>(in), {});
+        fs::remove(path);
+        EXPECT_EQ(::mkfifo(path.c_str(), 0600), 0);
+    }
+    void finish() {
+        std::ofstream(path, std::ios::binary) << data;
+    }
+    fs::path path;
+    std::string data;
+};
+TEST(StoredProgressive, ReadsWaitForABlockThatIsBeingLoaded) {
+    Stored s(32, 1024, 64);
+    s.store();
+    SlowBlock slow(s, 1);
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    while (s.cache.stats()["pending_blocks"] == 0)
+        std::this_thread::yield();
+    auto read = std::async(std::launch::async, [&] { return s.cache.read(s.file, 4, 4); });
+    while (s.cache.stats()["pending_waits"] == 0)
+        std::this_thread::yield();
+    slow.finish();
+    EXPECT_EQ(read.get(), s.expected(4, 4));
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.cache.priority_stats()["foreground"]["disk_hits"], 0);
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 8);
+    EXPECT_TRUE(s.requested().empty());
+}
+TEST(StoredProgressive, TheGamesOwnStorageReadsGoFirst) {
+    Stored s(32, 1024, 64);
+    s.store();
+    SlowBlock slow(s, 5);
+    auto read = std::async(std::launch::async, [&] { return s.cache.read(s.file, 20, 4); });
+    while (s.cache.storage_reads() == 0)
+        std::this_thread::yield();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 0);
+    slow.finish();
+    EXPECT_EQ(read.get(), s.expected(20, 4));
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 8);
+}
+#endif
 TEST(StoredProgressive, RollsWhenTheFileFitsNeitherCache) {
     Stored s(32, 16, 16);
     ProgressiveDownloader d(s.cache, 1, 2, true, 64, .25);

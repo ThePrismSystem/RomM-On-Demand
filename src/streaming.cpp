@@ -197,9 +197,26 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             valid(id);
             if (blocks_.count(key))
                 return hit();
+            storage_reads_ += !bg;
         }
+        struct StorageRead {
+            BlockCache& cache;
+            bool counted;
+            ~StorageRead() {
+                done();
+            }
+            void done() {
+                if (!std::exchange(counted, false))
+                    return;
+                std::lock_guard<std::mutex> lock(cache.mutex_);
+                if (!--cache.storage_reads_)
+                    cache.cv_.notify_all();
+            }
+        } reading{*this, !bg};
         if (disk_) {
-            if (auto stored = disk_->read(id, b)) {
+            auto stored = disk_->read(id, b);
+            reading.done();
+            if (stored) {
                 auto data = std::make_shared<const Bytes>(std::move(stored->data));
                 std::lock_guard<std::mutex> lock(mutex_);
                 valid(id);
@@ -217,6 +234,7 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 }
             }
         }
+        reading.done();
         RequestScheduler::Slot slot(scheduler_, bg, c);
         std::map<std::string, std::string> headers;
         {
@@ -348,6 +366,51 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             throw;
         }
     }
+}
+bool BlockCache::load_stored(const Json& f, std::uint64_t b, bool evict, const std::atomic_bool* c) {
+    const Key key{f.at("file_id").get<std::uint64_t>(), b};
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;; cv_.wait_for(lock, std::chrono::milliseconds(100))) {
+            scheduler_.check(c);
+            if (!storage_reads_)
+                break;
+        }
+        valid(key.first);
+        if (blocks_.count(key) || pending_.count(key))
+            return true;
+        if (!evict && bytes_ + block_size > max_size)
+            return false;
+        if (!disk_->contains(key.first, b))
+            return true;
+        pending_.insert(key);
+    }
+    Block data;
+    std::string tag;
+    try {
+        if (auto stored = disk_->read(key.first, b)) {
+            data = std::make_shared<const Bytes>(std::move(stored->data));
+            tag = std::move(stored->tag);
+        }
+    } catch (const std::bad_alloc&) {
+        // The game reads it itself.
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_.erase(key);
+    cv_.notify_all();
+    valid(key.first);
+    // The rest of the file has to be the version this block came from.
+    if (data && etags_.emplace(key.first, tag).first->second == tag) {
+        ++disk_hits_;
+        ++priority_[1].disk_hits;
+        ++files_[key.first].disk_hits;
+        insert_locked(key, std::move(data));
+    }
+    return true;
+}
+unsigned BlockCache::storage_reads() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return storage_reads_;
 }
 BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::size_t size) {
     auto total = f.at("size_bytes").get<std::uint64_t>();
