@@ -62,9 +62,15 @@ object RomMCatalog {
     fun playable(files: List<RomMFile>, isSupported: (String) -> Boolean): List<RomMFile> =
         files.filter { isSupported(it.filename) }
 
-    /** The files that are games of their own: supported, and not in an update or DLC folder. */
+    /** RomM's categories for files that only add to a game, rather than being one. */
+    val ADD_ON_CATEGORIES = setOf("update", "dlc")
+
+    /**
+     * The files that are games of their own: supported, and not in an update or DLC folder. Hacks,
+     * demos, translations and prototypes are versions of the game, so they stay.
+     */
     fun games(files: List<RomMFile>, isSupported: (String) -> Boolean): List<RomMFile> =
-        playable(files.filter { it.category == null || it.category == "game" }, isSupported)
+        playable(files.filter { it.category !in ADD_ON_CATEGORIES }, isSupported)
 }
 
 /** Which RomM file and ROM a game was matched to. */

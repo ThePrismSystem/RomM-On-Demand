@@ -82,6 +82,15 @@ class RomMCatalogTest {
     }
 
     @Test
+    fun gamesKeepHacksDemosAndOtherStandaloneVersions() {
+        val files = listOf("hack", "demo", "translation", "prototype").mapIndexed { i, category ->
+            RomMFile(20L + i, 7, "Galaxy $category.wbfs", 1, "wii", category = category)
+        }
+        val games = RomMCatalog.games(files) { RomMPaths.hasExtension(it, setOf("wbfs")) }
+        assertEquals(listOf(20L, 21L, 22L, 23L), games.map { it.fileId })
+    }
+
+    @Test
     fun roundTripsThroughItsStoredForm() {
         val files = RomMCatalog.parse(listing)
         assertEquals(files, RomMCatalog.parse(RomMCatalog.encode(files)))
