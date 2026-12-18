@@ -142,21 +142,20 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
-// The server's firmware, or none when it can't list it, so that the games still sync.
+// The server's firmware, or none when it can't list it, so that the games still sync. Losing the
+// connection is different: the sync fails then, and keeps what is stored.
 static Json list_firmware(const RomMApi& api) {
     try {
         return api.get_firmware();
-    } catch (const HttpCancelled&) {
-        throw;
-    } catch (const AuthenticationError&) {
-        throw;
-    } catch (const HttpError&) {
+    } catch (const HttpStatusError&) {
+        return Json::array();
+    } catch (const HttpProtocolError&) {
         return Json::array();
     }
 }
 
-static Json discover_firmware(const RomMApi& api,
-                              const std::optional<std::vector<std::uint64_t>>& platform_ids) {
+static Json discover_firmware(const RomMApi& api, const PlatformIds& platform_ids,
+                              Json platforms) {
     auto result = Json::array();
 
     if (platform_ids && platform_ids->empty())
@@ -167,24 +166,27 @@ static Json discover_firmware(const RomMApi& api,
     if (firmware.empty())
         return result;
 
-    const auto platforms = api.get_platforms();
+    if (platforms.is_null())
+        platforms = api.get_platforms();
 
     if (!platforms.is_array())
         throw std::runtime_error("Invalid firmware platform list");
 
     std::map<std::uint64_t, std::string> platform_folders;
 
+    // Firmware is an extra: what cannot be placed is left out, not the whole library.
     for (const auto& platform : platforms) {
-        const auto id = number(platform.at("id")).get<std::uint64_t>();
-        const auto folder = platform.at("fs_slug").get<std::string>();
+        try {
+            const auto id = number(platform.at("id")).get<std::uint64_t>();
+            const auto folder = platform.at("fs_slug").get<std::string>();
 
-        if (!safe_segment(folder))
-            throw std::runtime_error("Invalid firmware platform folder");
-
-        platform_folders.emplace(id, folder);
+            if (safe_segment(folder))
+                platform_folders.emplace(id, folder);
+        } catch (const std::exception&) {
+            continue;
+        }
     }
 
-    // Firmware is an extra: an entry that cannot be placed is left out, not the whole library.
     for (const auto& file : firmware) {
         try {
             if (flag(file, "missing_from_fs"))
@@ -224,8 +226,21 @@ static Json discover_firmware(const RomMApi& api,
     return result;
 }
 
+constexpr const char* every_platform = "all";
+
+bool holds_platforms(const Catalog& catalog, const PlatformIds& platform_ids) {
+    const auto held = catalog.get_info("platforms");
+    if (!held || *held == every_platform)
+        return held.has_value();
+    if (!platform_ids)
+        return false;
+    const auto ids = Json::parse(*held).get<std::set<std::uint64_t>>();
+    return std::all_of(platform_ids->begin(), platform_ids->end(),
+                       [&](std::uint64_t id) { return ids.count(id) != 0; });
+}
+
 Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size,
-                                  const std::optional<std::vector<std::uint64_t>>& platform_ids) {
+                                  const PlatformIds& platform_ids, Json platforms) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
     if (old && *old != identity)
@@ -287,7 +302,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                                  {"chd_sha1_hash", optional(f, "chd_sha1_hash")}});
             }
         });
-    const auto firmware = discover_firmware(api, platform_ids);
+    const auto firmware = discover_firmware(api, platform_ids, std::move(platforms));
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
@@ -297,7 +312,8 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
 #endif
     std::ostringstream timestamp;
     timestamp << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S+00:00");
-    catalog.replace(roms, files, identity, timestamp.str(), firmware);
+    catalog.replace(roms, files, identity, timestamp.str(), firmware,
+                    platform_ids ? Json(*platform_ids).dump() : every_platform);
     return catalog.stats();
 }
 } // namespace romm

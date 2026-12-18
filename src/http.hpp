@@ -35,6 +35,12 @@ class HttpCancelled : public HttpError {
     using HttpError::HttpError;
 };
 
+// The server answered, with a status other than success.
+class HttpStatusError : public HttpError {
+  public:
+    using HttpError::HttpError;
+};
+
 class AuthenticationError : public HttpError {
   public:
     using HttpError::HttpError;

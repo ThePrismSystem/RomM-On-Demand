@@ -64,15 +64,15 @@ extern "C" void romm_switch_reset_sqlite_error() noexcept;
 
 namespace {
 struct PlatformFilter {
-    std::optional<std::vector<std::uint64_t>> ids; // std::nullopt: every platform
-    Catalog::Platforms visible;                    // std::nullopt: every folder
+    PlatformIds ids;
+    Catalog::Platforms visible; // std::nullopt: every folder
 };
-// Resolves the configured platforms against the server: the platforms to download, and the
-// folder names to show, so that "ngc" also matches a GameCube library stored under "gc".
-PlatformFilter platform_filter(const Catalog::Platforms& wanted, const RomMApi& api) {
+// Resolves the configured platforms against the server's platform list: the platforms to download,
+// and the folder names to show, so that "ngc" also matches a GameCube library stored under "gc".
+PlatformFilter platform_filter(const Catalog::Platforms& wanted, const Settings& platforms) {
     if (!wanted)
         return {};
-    auto selection = select_platforms(api.get_platforms(), *wanted);
+    auto selection = select_platforms(platforms, *wanted);
     auto visible = *wanted;
     visible.insert(selection.folders.begin(), selection.folders.end());
     return {std::move(selection.ids), std::move(visible)};
@@ -438,10 +438,9 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
                                                                   e->session_profile->password,
                                                                   RomMApi::Transport{},
                                                                   e->session_profile->allow_http)
-                                      : e->connection.connect();
+                                      : e->connection.open();
         ROMM_CONNECT_STAGE("Authenticate");
-        if (e->session_profile)
-            api->authenticate();
+        const auto platforms = api->authenticate();
         ROMM_CONNECT_STAGE("Prepare state directory");
         std::filesystem::create_directories(e->root);
         ROMM_CONNECT_STAGE("Calculate catalog identity");
@@ -453,11 +452,11 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Initialize SQLite schema");
         catalog.initialize();
         ROMM_CONNECT_STAGE("Resolve platforms");
-        auto filter = platform_filter(e->platforms, *api);
+        auto filter = platform_filter(e->platforms, platforms);
         ROMM_CONNECT_STAGE("Synchronize catalog");
-        if (synchronize || !catalog.get_info("last_sync"))
+        if (synchronize || !catalog.get_info("last_sync") || !holds_platforms(catalog, filter.ids))
             synchronize_catalog(catalog, *api, e->settings["catalog"]["page_size"].get<uint64_t>(),
-                                filter.ids);
+                                filter.ids, platforms);
         ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
@@ -534,10 +533,11 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             try {
                 Catalog staged(e->staged_path / "catalog.db");
                 staged.initialize();
-                auto filter = platform_filter(e->platforms, *e->api);
+                const auto platforms = e->api->get_platforms();
+                auto filter = platform_filter(e->platforms, platforms);
                 synchronize_catalog(staged, *e->api,
                                     e->settings["catalog"]["page_size"].get<uint64_t>(),
-                                    filter.ids);
+                                    filter.ids, platforms);
                 e->staged_platforms = std::move(filter.visible);
             } catch (...) {
                 std::error_code ec;

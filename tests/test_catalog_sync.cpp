@@ -186,6 +186,57 @@ TEST_F(CatalogSyncTest, SyncsTheGamesWhenTheServerCannotListFirmware) {
     EXPECT_EQ(catalog.stats().at("firmware_files"), 0);
 }
 
+TEST_F(CatalogSyncTest, KeepsTheStoredCatalogWhenTheFirmwareListIsCutOff) {
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    romm::synchronize_catalog(catalog, server_with_firmware(list_of(GAMECUBE_FIRMWARE, "{}")));
+    ASSERT_EQ(catalog.stats().at("firmware_files"), 1);
+    const RomMApi cut_off("https://example.invalid", "test", "password",
+                          [](const auto& url, const auto&, const auto&) {
+                              if (url.find("/api/firmware") != std::string::npos)
+                                  throw romm::HttpError("Connection lost");
+                              return response(GAMECUBE_PAGE);
+                          });
+
+    EXPECT_THROW(romm::synchronize_catalog(catalog, cut_off), romm::HttpError);
+
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+}
+
+TEST_F(CatalogSyncTest, SkipsPlatformsItCannotPlaceFirmwareFor) {
+    const auto platforms = Catalog::Json::parse(R"([{"id":7,"slug":"ngc","fs_slug":"gc"},
+        {"id":9,"slug":"psx","fs_slug":"a/b"},{"id":10,"slug":"x","fs_slug":null},{"slug":"y"}])");
+    const auto api = server_with_firmware(list_of(PLAYSTATION_FIRMWARE, GAMECUBE_FIRMWARE));
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api, 100, std::nullopt, platforms));
+
+    EXPECT_EQ(catalog.stats().at("files"), 1);
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+}
+
+TEST_F(CatalogSyncTest, RemembersWhichPlatformsItHolds) {
+    using Ids = std::vector<std::uint64_t>;
+    const auto api = server_with_firmware("[]");
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    EXPECT_FALSE(romm::holds_platforms(catalog, std::nullopt));
+    EXPECT_FALSE(romm::holds_platforms(catalog, Ids{}));
+
+    romm::synchronize_catalog(catalog, api, 100, Ids{9, 7});
+
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{7, 9}));
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{9}));
+    EXPECT_FALSE(romm::holds_platforms(catalog, Ids{7, 8}));
+    EXPECT_FALSE(romm::holds_platforms(catalog, std::nullopt));
+
+    romm::synchronize_catalog(catalog, api);
+
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{8}));
+    EXPECT_TRUE(romm::holds_platforms(catalog, std::nullopt));
+}
+
 TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {
     const auto api = server_with_firmware("{}", 401);
     Catalog catalog(directory / "catalog.db");

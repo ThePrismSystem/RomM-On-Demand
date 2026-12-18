@@ -61,7 +61,8 @@ when upgrading a version 1 catalog.
 
 Older servers without an accessible firmware endpoint remain usable for
 ROM-backed content. If the server fails to list its firmware, or lists an
-entry the engine cannot place, the games still synchronize without it.
+entry the engine cannot place, the games still synchronize without it. If
+the connection is lost meanwhile, the stored catalog stays as it was.
 
 Save synchronization, save states, screenshots, collections, package
 installation and server-side content management are outside the scope
