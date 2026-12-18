@@ -365,3 +365,182 @@ TEST(NativeStreaming, CancelsActiveRequest) {
     EXPECT_EQ(cache.stats()["pending_blocks"], 0);
     EXPECT_EQ(cache.stats()["cached_blocks"], 0);
 }
+#include "disk_cache.hpp"
+#include <filesystem>
+#include <fstream>
+#include <random>
+namespace {
+namespace fs = std::filesystem;
+struct TempDir {
+    TempDir() {
+        std::random_device random;
+        path = fs::temp_directory_path() /
+               ("romm-stored-" + std::to_string(random()) + "-" + std::to_string(random()));
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+    fs::path path;
+};
+// Wide's server with a storage cache under the block cache.
+struct Stored {
+    explicit Stored(std::uint64_t bytes = 32, std::size_t ram = 1024, std::uint64_t stored = 1024)
+        : size(bytes), disk(dir.path, stored, 4),
+          cache{api, scheduler, 4, ram, 1, 0, {}, &disk} {}
+    BlockCache::Bytes expected(std::uint64_t offset, std::uint64_t count) const {
+        BlockCache::Bytes out;
+        for (auto i = offset; i < offset + count; ++i)
+            out.push_back(Wide::at(i));
+        return out;
+    }
+    std::vector<std::string> requested() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return ranges;
+    }
+    std::unique_ptr<BlockCache> fresh(std::size_t ram = 1024) {
+        return std::make_unique<BlockCache>(api, scheduler, 4, ram, 1, 0, HttpOptions{}, &disk);
+    }
+    TempDir dir;
+    const std::uint64_t size;
+    std::string tag = "\"v1\"";
+    std::mutex mutex;
+    std::vector<std::string> ranges;
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions&) {
+                    auto range = h.at("Range").substr(6);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        ranges.push_back(range);
+                    }
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = tag;
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    for (auto i = start; i <= end; ++i)
+                        r.body.push_back(Wide::at(i));
+                    return r;
+                }};
+    RequestScheduler scheduler;
+    DiskCache disk;
+    BlockCache cache;
+    Json file = {{"file_id", 7},
+                 {"filename", "wide.bin"},
+                 {"size_bytes", size},
+                 {"updated_at", "2026-01-01T00:00:00"}};
+};
+} // namespace
+TEST(StoredStreaming, WritesDownloadedBlocksToStorage) {
+    Stored s;
+    EXPECT_EQ(s.cache.read(s.file, 0, 32), s.expected(0, 32));
+    s.disk.flush();
+    for (std::uint64_t b = 0; b < 8; ++b)
+        EXPECT_TRUE(s.disk.contains(7, b)) << b;
+}
+TEST(StoredStreaming, ReadsFromStorageBeforeTheNetwork) {
+    Stored s;
+    s.cache.read(s.file, 0, 32);
+    s.disk.flush();
+    auto before = s.requested().size();
+    auto other = s.fresh();
+    EXPECT_EQ(other->read(s.file, 0, 32), s.expected(0, 32));
+    EXPECT_EQ(s.requested().size(), before);
+    EXPECT_EQ(other->stats()["disk_hits"], 8);
+}
+TEST(StoredStreaming, RunsSkipBlocksInStorage) {
+    Stored s;
+    s.disk.attach(s.file);
+    s.disk.write(7, 2, s.expected(8, 4), true);
+    s.disk.write(7, 3, s.expected(12, 4), true);
+    s.disk.flush();
+    EXPECT_EQ(s.cache.read(s.file, 0, 32), s.expected(0, 32));
+    EXPECT_EQ(s.requested(), (std::vector<std::string>{"0-7", "16-31"}));
+}
+TEST(StoredStreaming, ReadFallsBackWhenAStoredBlockVanished) {
+    Stored s;
+    s.cache.read(s.file, 0, 32);
+    s.disk.flush();
+    fs::remove_all(s.dir.path / DiskCache::folder);
+    auto before = s.requested().size();
+    auto other = s.fresh();
+    EXPECT_EQ(other->read(s.file, 0, 32), s.expected(0, 32));
+    EXPECT_GT(s.requested().size(), before);
+}
+TEST(StoredStreaming, ChangedETagDropsStoredData) {
+    Stored s;
+    s.disk.attach(s.file);
+    s.disk.set_etag(7, "\"v0\"");
+    s.disk.write(7, 5, s.expected(20, 4), true);
+    s.disk.flush();
+    EXPECT_EQ(s.cache.read(s.file, 0, 4), s.expected(0, 4));
+    s.disk.flush();
+    EXPECT_FALSE(s.disk.contains(7, 5));
+    EXPECT_TRUE(s.disk.contains(7, 0));
+    EXPECT_EQ(s.disk.etag(7), std::optional<std::string>("\"v1\""));
+}
+TEST(StoredStreaming, IntegrityMismatchDropsStoredData) {
+    Stored s;
+    s.file["md5_hash"] = "00000000000000000000000000000000";
+    s.cache.read(s.file, 0, 32);
+    s.disk.flush();
+    ASSERT_TRUE(s.disk.contains(7, 0));
+    EXPECT_THROW(s.cache.verify(s.file), StreamError);
+    EXPECT_FALSE(s.disk.contains(7, 0));
+}
+TEST(StoredStreaming, CapacityIsTheLargerCache) {
+    Stored s(32, 8, 64);
+    EXPECT_EQ(s.cache.capacity(), 64u);
+    TempDir dir;
+    auto blocker = dir.path / "file";
+    std::ofstream(blocker) << "x";
+    DiskCache unusable(blocker, 64, 4);
+    BlockCache cache{s.api, s.scheduler, 4, 8, 1, 0, {}, &unusable};
+    EXPECT_EQ(cache.capacity(), 8u);
+}
+TEST(StoredStreaming, FileStatsReportStorage) {
+    Stored s(32, 1024, 64);
+    s.cache.read(s.file, 0, 32);
+    s.disk.flush();
+    auto stats = s.cache.file_stats(7);
+    EXPECT_EQ(stats["disk_cached_bytes"], 32);
+    EXPECT_EQ(stats["total_disk_bytes"], 32);
+    EXPECT_EQ(stats["max_disk_bytes"], 64);
+    EXPECT_EQ(stats["disk_usable"], true);
+    auto other = s.fresh();
+    other->read(s.file, 0, 32);
+    EXPECT_EQ(other->file_stats(7)["disk_hits"], 8);
+}
+TEST(StoredProgressive, DownloadsAFileThatFitsOnlyInStorage) {
+    Stored s(32, 8, 64);
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    s.disk.flush();
+    for (std::uint64_t b = 0; b < 8; ++b)
+        EXPECT_TRUE(s.disk.contains(7, b)) << b;
+    EXPECT_FALSE(d.downloading(7));
+}
+TEST(StoredProgressive, SkipsBlocksAlreadyInStorage) {
+    Stored s(32, 1024, 64);
+    s.disk.attach(s.file);
+    for (std::uint64_t b = 0; b < 8; ++b)
+        s.disk.write(7, b, s.expected(b * 4, 4), true);
+    s.disk.flush();
+    ProgressiveDownloader d(s.cache, 1, 2);
+    d.start(s.file);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_TRUE(s.requested().empty());
+    EXPECT_EQ(s.cache.stats()["cached_blocks"], 0);
+}
+TEST(StoredProgressive, RollsWhenTheFileFitsNeitherCache) {
+    Stored s(32, 16, 16);
+    ProgressiveDownloader d(s.cache, 1, 2, true, 64, .25);
+    d.notify_read(s.file, 0, 4);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.requested(), (std::vector<std::string>{"4-7"}));
+}

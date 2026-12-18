@@ -35,9 +35,10 @@ class ProgressiveDownloader {
                 restart_[id] = {f, last};
             return;
         }
+        cache_.attach(f);
         auto j = std::make_shared<Job>();
         j->file = f;
-        j->rolling = size > cache_.max_size;
+        j->rolling = size > cache_.capacity();
         auto total = 1 + (size - 1) / cache_.block_size;
         if (j->rolling)
             fill(*j, last);
@@ -124,6 +125,10 @@ class ProgressiveDownloader {
             }
             try {
                 for (auto next = b; next <= last;) {
+                    if (cache_.contains({id, next})) {
+                        ++next;
+                        continue;
+                    }
                     auto bytes = cache_.fetch_run(j->file, next, last, true, &j->stop);
                     if (bytes.empty())
                         break;
@@ -205,7 +210,7 @@ class ProgressiveDownloader {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_)
             return;
-        if (total <= cache_.max_size) {
+        if (total <= cache_.capacity()) {
             auto i = jobs_.find(id);
             if (i != jobs_.end() && !i->second->stop)
                 follow(*i->second, last);

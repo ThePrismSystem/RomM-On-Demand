@@ -17,6 +17,10 @@ Settings default_settings() {
         "cache": {
             "block_size_mib": 1.0,
             "max_size_mib": 2048,
+            "disk": {
+                "path": "",
+                "max_size_mib": 4096
+            },
             "initial_buffer_blocks": 8,
             "background_workers": 2,
             "foreground_slots": 1,
@@ -91,8 +95,10 @@ Settings merge_settings(const Settings& defaults, const Settings& supplied) {
             if (value.is_string()) {
                 const auto text = value.get<std::string>();
 
-                valid = text.find_first_not_of(" \t\r\n") != std::string::npos &&
-                        text.find('\0') == std::string::npos;
+                // An empty value is allowed only where the default is empty (meaning "off").
+                valid = text.empty() ? original.get<std::string>().empty()
+                                     : text.find_first_not_of(" \t\r\n") != std::string::npos &&
+                                           text.find('\0') == std::string::npos;
             }
         }
 
@@ -125,6 +131,12 @@ Settings normalize_settings(const Settings& values) {
         throw std::invalid_argument("Invalid cache capacity");
 
     block_size_bytes(result);
+
+    const auto& disk = cache.at("disk");
+
+    if (!disk.at("path").get<std::string>().empty() &&
+        disk.at("max_size_mib").get<double>() < cache.at("block_size_mib").get<double>())
+        throw std::invalid_argument("Invalid storage cache capacity");
 
     const auto fraction = cache.at("read_ahead").at("maximum_cache_fraction").get<double>();
 
