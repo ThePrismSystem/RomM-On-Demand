@@ -1,4 +1,6 @@
 #include "catalog.hpp"
+#include "content_id.hpp"
+#include "catalog_sync.hpp"
 #include "virtual_library.hpp"
 
 #include <gtest/gtest.h>
@@ -591,3 +593,313 @@ TEST_F(CatalogTest, VirtualLibraryEmptyFilter) {
     EXPECT_THROW(library.open_file(101), std::out_of_range);
 }
 } // namespace
+
+
+TEST_F(CatalogTest, FirmwareCatalogUsesIndependentIdentifiers) {
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    auto firmware = romm::Catalog::Json{
+        {"file_id", romm::firmware_file_id(101)},
+        {"platform_id", 30},
+        {"platform_slug", "segacd"},
+        {"filename", "bios.bin"},
+        {"file_path", "bios/segacd"},
+        {"full_path", "bios/segacd/bios.bin"},
+        {"virtual_path", "/.firmware/segacd/bios.bin"},
+        {"size_bytes", 4},
+        {"updated_at", nullptr},
+        {"md5_hash", nullptr},
+        {"sha1_hash", nullptr},
+        {"crc_hash", nullptr}
+    };
+
+    catalog.replace(
+        romm::Catalog::Json::array({sample_rom()}),
+        romm::Catalog::Json::array({sample_file()}),
+        identity_a, timestamp,
+        romm::Catalog::Json::array({firmware}));
+
+    EXPECT_EQ(catalog.list_files().size(), 2u);
+    EXPECT_EQ(catalog.stats().at("roms"), 1);
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+
+    auto bios = catalog.lookup("/.firmware/segacd/bios.bin");
+
+    ASSERT_TRUE(bios.has_value());
+    EXPECT_EQ(bios->at("category"), "firmware");
+    EXPECT_EQ(bios->at("file_id"), romm::firmware_file_id(101));
+    EXPECT_TRUE(bios->at("rom_id").is_null());
+
+    auto game = catalog.lookup("/nes/game.nes");
+
+    ASSERT_TRUE(game.has_value());
+    EXPECT_EQ(game->at("file_id"), 101);
+
+    EXPECT_EQ(catalog.list_files(std::set<std::string>{"nes"}).size(), 1u);
+    EXPECT_EQ(catalog.list_files(std::set<std::string>{"segacd"}).size(), 1u);
+
+    catalog.replace(
+        romm::Catalog::Json::array({sample_rom()}),
+        romm::Catalog::Json::array({sample_file()}),
+        identity_a, timestamp);
+
+    EXPECT_FALSE(catalog.lookup("/.firmware/segacd/bios.bin").has_value());
+}
+
+TEST_F(CatalogTest, MigratingOldCatalogRequiresContentRefresh) {
+    {
+        romm::Catalog catalog(database);
+        catalog.initialize();
+        catalog.set_info("identity", identity_a);
+        catalog.set_info("last_sync", timestamp);
+    }
+
+    execute("PRAGMA user_version = 1");
+
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    EXPECT_EQ(catalog.get_info("identity"),
+              std::optional<std::string>(identity_a));
+
+    EXPECT_FALSE(catalog.get_info("last_sync").has_value());
+}
+
+TEST_F(CatalogTest, ListsRomNamesFromACatalogWhoseViewLacksThem) {
+    populate();
+    execute("DROP VIEW streamable_files");
+    execute("CREATE VIEW streamable_files AS SELECT files.*, roms.platform_slug "
+            "FROM files JOIN roms USING (rom_id) WHERE roms.available = 1");
+
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    const auto files = catalog.list_files(std::set<std::string>{"nes"});
+    ASSERT_EQ(files.size(), 1u);
+    ASSERT_TRUE(files[0].contains("rom_name"));
+    EXPECT_EQ(files[0].at("rom_name"), "Game A");
+}
+
+TEST_F(CatalogTest, RejectsRomIdentifierInFirmwareNamespace) {
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    auto file = sample_file();
+    file["file_id"] = romm::firmware_file_id(101);
+
+    EXPECT_THROW(catalog.replace(
+        romm::Catalog::Json::array({sample_rom()}),
+        romm::Catalog::Json::array({file}),
+        identity_a, timestamp), std::runtime_error);
+}
+
+
+TEST_F(CatalogTest, SynchronizesAndStreamsMixedContent) {
+    using Json = romm::Catalog::Json;
+
+    auto rom = Json{
+        {"id", 1},
+        {"platform_id", 10},
+        {"platform_fs_slug", "nes"},
+        {"name", "Synthetic Game"},
+        {"fs_name", "game"},
+        {"fs_size_bytes", 24},
+        {"has_file_on_disk", true},
+        {"has_multiple_files", true},
+        {"files", Json::array()}
+    };
+
+    auto add_file = [&](std::uint64_t id, const char* filename,
+                        Json category, bool missing = false) {
+        rom["files"].push_back({
+            {"id", id},
+            {"rom_id", 1},
+            {"file_name", filename},
+            {"full_path", std::string("roms/nes/") + filename},
+            {"file_size_bytes", 4},
+            {"category", category},
+            {"missing_from_fs", missing}
+        });
+    };
+
+    add_file(101, "game.bin", "game");
+    add_file(102, "update.bin", "update");
+    add_file(103, "dlc.bin", "dlc");
+    add_file(104, "manual.pdf", "manual");
+    add_file(105, "missing.bin", "game", true);
+    add_file(106, "legacy.bin", nullptr);
+
+    const Json page{
+        {"items", Json::array({rom})},
+        {"total", 1}
+    };
+
+    int content_requests = 0;
+
+    romm::RomMApi api("https://example.invalid", "test", "password",
+        [&](const auto& url, const auto& headers, const auto&) {
+            romm::HttpResponse r;
+            r.status = 200;
+
+            std::string body;
+
+            if (url.find("/api/roms?") != std::string::npos) {
+                body = page.dump();
+            } else if (url == "https://example.invalid/api/firmware") {
+                body = R"([{
+                    "id":101,"platform_id":30,
+                    "file_name":"bios.bin",
+                    "file_path":"bios/segacd",
+                    "full_path":"bios/segacd/bios.bin",
+                    "file_size_bytes":4,
+                    "missing_from_fs":false
+                }])";
+            } else if (url == "https://example.invalid/api/platforms") {
+                body = R"([
+                    {"id":10,"slug":"nes","fs_slug":"nes"},
+                    {"id":30,"slug":"segacd","fs_slug":"segacd"}
+                ])";
+            } else {
+                ++content_requests;
+                EXPECT_EQ(headers.at("Range"), "bytes=0-3");
+
+                r.status = 206;
+                r.headers["content-range"] = "bytes 0-3/4";
+                r.headers["etag"] = R"tag("test")tag";
+
+                if (url == "https://example.invalid/api/firmware/101/content/bios.bin")
+                    body = "BIOS";
+                else if (url == "https://example.invalid/api/roms/101/files/content/game.bin")
+                    body = "GAME";
+                else if (url == "https://example.invalid/api/roms/102/files/content/update.bin")
+                    body = "UPDT";
+                else if (url == "https://example.invalid/api/roms/103/files/content/dlc.bin")
+                    body = "DLCP";
+                else
+                    ADD_FAILURE() << "Unexpected content URL: " << url;
+            }
+
+            r.body.assign(body.begin(), body.end());
+            return r;
+        });
+
+    romm::Catalog catalog(database);
+    catalog.initialize();
+    romm::synchronize_catalog(catalog, api);
+
+    ASSERT_EQ(catalog.list_files().size(), 5u);
+
+    EXPECT_TRUE(catalog.lookup("/nes/game.bin").has_value());
+    EXPECT_TRUE(catalog.lookup("/nes/update.bin").has_value());
+    EXPECT_TRUE(catalog.lookup("/nes/dlc.bin").has_value());
+    EXPECT_TRUE(catalog.lookup("/nes/legacy.bin").has_value());
+    EXPECT_FALSE(catalog.lookup("/nes/manual.pdf").has_value());
+    EXPECT_FALSE(catalog.lookup("/nes/missing.bin").has_value());
+
+    romm::RequestScheduler scheduler;
+    romm::BlockCache cache(api, scheduler, 4, 64);
+    romm::ProgressiveDownloader downloader(cache);
+    romm::VirtualLibrary library(catalog, cache, downloader);
+
+    EXPECT_EQ(library.list_files().size(), 5u);
+    EXPECT_EQ(library.list_files(false).size(), 4u);
+
+    auto game = library.open_file(101);
+    auto bios = library.open_file(romm::firmware_file_id(101));
+
+    EXPECT_EQ(library.read_at(game, 0, 4),
+              (romm::BlockCache::Bytes{'G','A','M','E'}));
+
+    EXPECT_EQ(library.read_at(bios, 0, 4),
+              (romm::BlockCache::Bytes{'B','I','O','S'}));
+
+    EXPECT_EQ(library.read_at(game, 1, 2),
+              (romm::BlockCache::Bytes{'A','M'}));
+
+    EXPECT_EQ(library.read_at(bios, 1, 2),
+              (romm::BlockCache::Bytes{'I','O'}));
+
+    auto update = library.open_file(102);
+    auto dlc = library.open_file(103);
+
+    EXPECT_EQ(library.read_at(update, 0, 4),
+              (romm::BlockCache::Bytes{'U','P','D','T'}));
+
+    EXPECT_EQ(library.read_at(dlc, 0, 4),
+              (romm::BlockCache::Bytes{'D','L','C','P'}));
+
+    EXPECT_EQ(library.read_at(update, 1, 2),
+              (romm::BlockCache::Bytes{'P','D'}));
+
+    EXPECT_EQ(library.read_at(dlc, 1, 2),
+              (romm::BlockCache::Bytes{'L','C'}));
+
+    EXPECT_EQ(content_requests, 4);
+
+    library.close_file(update);
+    library.close_file(dlc);
+    library.close_file(game);
+    library.close_file(bios);
+}
+
+
+TEST_F(CatalogTest, FirmwareProgressiveStreamingAndFullCache) {
+    const std::string payload = "abcdefghijklmnopqrst";
+    const auto id = romm::firmware_file_id(42);
+
+    romm::RomMApi api("https://example.invalid", "test", "password",
+        [&](const auto& url, const auto& headers, const auto&) {
+            EXPECT_EQ(url,
+                "https://example.invalid/api/firmware/42/content/bios.bin");
+
+            const auto range = headers.at("Range").substr(6);
+            const auto dash = range.find('-');
+            const auto first = std::stoull(range.substr(0, dash));
+            const auto last = std::stoull(range.substr(dash + 1));
+
+            romm::HttpResponse r;
+            r.status = 206;
+            r.headers["etag"] = R"tag("test")tag";
+            r.headers["content-range"] = "bytes " + range + "/20";
+
+            const auto data = payload.substr(first, last - first + 1);
+            r.body.assign(data.begin(), data.end());
+            return r;
+        });
+
+    romm::RequestScheduler scheduler;
+    romm::BlockCache cache(api, scheduler, 4, 64);
+    romm::ProgressiveDownloader downloader(cache, 1, 1);
+
+    const romm::Catalog::Json firmware{
+        {"file_id", id},
+        {"filename", "bios.bin"},
+        {"size_bytes", 20},
+        {"md5_hash", "6aa8de45918023095f6e831efe48d00b"}
+    };
+
+    downloader.start(firmware);
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(5);
+
+    while (!downloader.idle() &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    ASSERT_TRUE(downloader.idle());
+    EXPECT_TRUE(cache.verify(firmware));
+
+    EXPECT_EQ(cache.stats().at("cached_bytes"), 20);
+    EXPECT_EQ(cache.stats().at("cached_blocks"), 5);
+
+    const auto requests = cache.stats().at("http_requests");
+
+    EXPECT_EQ(cache.read(firmware, 3, 10),
+              (romm::BlockCache::Bytes{
+                  'd','e','f','g','h','i','j','k','l','m'
+              }));
+
+    EXPECT_EQ(cache.stats().at("http_requests"), requests);
+}

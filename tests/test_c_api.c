@@ -36,6 +36,8 @@ int main(void) {
     CHECK(romm_engine_create(".", "[]", &engine) == ROMM_OK);
     CHECK(engine != NULL);
     CHECK(romm_engine_list_files(engine, NULL, 0, &required) == ROMM_ERROR_INVALID_STATE);
+    CHECK(romm_engine_list_content(NULL, NULL, 0, &required) == ROMM_ERROR_INVALID_ARGUMENT);
+    CHECK(romm_engine_list_content(engine, NULL, 0, &required) == ROMM_ERROR_INVALID_STATE);
     CHECK(romm_engine_stats(engine, NULL, 0, &required) == ROMM_ERROR_INVALID_STATE);
     CHECK(romm_engine_open_file(engine, 1, &handle) == ROMM_ERROR_INVALID_STATE);
     CHECK(romm_engine_read_at(engine, 1, 0, NULL, 0, &count) == ROMM_ERROR_INVALID_STATE);

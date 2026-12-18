@@ -29,6 +29,31 @@ constexpr const char* GAMECUBE_PAGE = R"({"total":1,"items":[{
     "files":[{"id":20,"rom_id":10,"file_name":"Game.rvz","file_path":"roms/gc",
               "full_path":"roms/gc/Game.rvz","file_size_bytes":5}]}]})";
 
+// Answers like a RomM server with one GameCube game and the given firmware.
+RomMApi server_with_firmware(const std::string& firmware, long status = 200) {
+    return RomMApi("https://example.invalid", "test", "password",
+                   [=](const auto& url, const auto&, const auto&) {
+                       if (url.find("/api/firmware") != std::string::npos) {
+                           auto result = response(firmware);
+                           result.status = status;
+                           return result;
+                       }
+                       if (url.find("/api/platforms") != std::string::npos)
+                           return response(R"([{"id":7,"slug":"ngc","fs_slug":"gc"},
+                                               {"id":9,"slug":"psx","fs_slug":"psx"}])");
+                       return response(GAMECUBE_PAGE);
+                   });
+}
+
+constexpr const char* GAMECUBE_FIRMWARE = R"({"id":1,"platform_id":7,"file_name":"IPL.bin",
+    "file_path":"bios/gc","full_path":"bios/gc/IPL.bin","file_size_bytes":4})";
+constexpr const char* PLAYSTATION_FIRMWARE = R"({"id":2,"platform_id":9,"file_name":"scph.bin",
+    "file_path":"bios/psx","full_path":"bios/psx/scph.bin","file_size_bytes":4})";
+
+std::string list_of(const std::string& a, const std::string& b) {
+    return "[" + a + "," + b + "]";
+}
+
 class CatalogSyncTest : public testing::Test {
   protected:
     std::filesystem::path directory;
@@ -84,6 +109,8 @@ TEST_F(CatalogSyncTest, DownloadsOnlyTheSelectedPlatforms) {
     std::vector<std::string> urls;
     RomMApi api("https://example.invalid", "test", "password",
                 [&](const auto& url, const auto&, const auto&) {
+                    if (url.find("/api/firmware") != std::string::npos)
+                        return response("[]");
                     urls.push_back(url);
                     return response(GAMECUBE_PAGE);
                 });
@@ -110,4 +137,93 @@ TEST_F(CatalogSyncTest, DownloadsNothingWhenNoPlatformIsSelected) {
 
     EXPECT_TRUE(catalog.list_files().empty());
     EXPECT_TRUE(catalog.get_info("last_sync").has_value());
+}
+
+TEST_F(CatalogSyncTest, StoresFirmwareOnlyForTheSelectedPlatforms) {
+    const auto api = server_with_firmware(list_of(GAMECUBE_FIRMWARE, PLAYSTATION_FIRMWARE));
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{7});
+
+    EXPECT_TRUE(catalog.lookup("/.firmware/gc/IPL.bin").has_value());
+    EXPECT_FALSE(catalog.lookup("/.firmware/psx/scph.bin").has_value());
+
+    romm::synchronize_catalog(catalog, api);
+
+    EXPECT_TRUE(catalog.lookup("/.firmware/psx/scph.bin").has_value());
+}
+
+TEST_F(CatalogSyncTest, SkipsFirmwareItCannotPlaceAndKeepsTheRest) {
+    for (const std::string bad : {
+             R"({"id":3,"platform_id":7,"file_name":"a.bin","full_path":"bios//gc/a.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":7,"file_name":"a.bin","full_path":"bios/gc/b.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":99,"file_name":"a.bin","full_path":"bios/x/a.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":7})"}) {
+        SCOPED_TRACE(bad);
+        const auto api = server_with_firmware(list_of(bad, GAMECUBE_FIRMWARE));
+        Catalog catalog(directory / "catalog.db");
+        catalog.initialize();
+
+        ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api));
+
+        EXPECT_EQ(catalog.stats().at("files"), 1);
+        EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+    }
+}
+
+TEST_F(CatalogSyncTest, SyncsTheGamesWhenTheServerCannotListFirmware) {
+    const auto api = server_with_firmware("{}", 500);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api));
+
+    EXPECT_EQ(catalog.stats().at("files"), 1);
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 0);
+}
+
+TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {
+    const auto api = server_with_firmware("{}", 401);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    EXPECT_THROW(romm::synchronize_catalog(catalog, api), romm::AuthenticationError);
+}
+
+TEST_F(CatalogSyncTest, KeepsEveryPlayableVersionOfAGame) {
+    auto page = Catalog::Json::parse(GAMECUBE_PAGE);
+    auto& files = page["items"][0]["files"];
+    const auto game = files[0];
+    files = Catalog::Json::array();
+    std::uint64_t id = 20;
+    const std::vector<std::string> categories = {
+        "game", "update",      "dlc",       "hack",   "mod",         "demo",       "translation",
+        "prototype", "manual", "walkthrough", "patch", "cheat", "soundtrack", "screenshot"};
+    for (const auto& category : categories) {
+        auto file = game;
+        file["id"] = id++;
+        file["category"] = category;
+        file["file_name"] = category + ".rvz";
+        file["full_path"] = "roms/gc/Game.rvz/" + category + ".rvz";
+        files.push_back(file);
+    }
+    const auto body = page.dump();
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const auto& url, const auto&, const auto&) {
+                    return response(url.find("/api/firmware") != std::string::npos ? "[]" : body);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api);
+
+    std::set<std::string> kept;
+    for (const auto& file : catalog.list_files())
+        kept.insert(file.at("category").get<std::string>());
+    EXPECT_EQ(kept, (std::set<std::string>{"game", "update", "dlc", "hack", "mod", "demo",
+                                           "translation", "prototype"}));
 }

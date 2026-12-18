@@ -10,9 +10,11 @@ The library supports shared and static builds. The host application provides the
 
 ## Features
 
+See [Unified Content Access](docs/content-access.md) for supported content types and the unified native API.
+
 - Authenticated RomM connections with HTTPS preferred and explicit approval required for HTTP.
 - Persistent local catalog metadata and platform-filtered library discovery.
-- Seekable, read-only access to ROM files using 64-bit file identifiers and offsets.
+- Seekable, read-only access to games, updates, DLC, BIOS and firmware using 64-bit file identifiers and offsets.
 - Bounded RAM block cache, concurrent request deduplication and progressive background downloading.
 - Catalog refresh, configurable cache settings and streaming statistics.
 - Encrypted saved connection profiles or host-managed session credentials.
