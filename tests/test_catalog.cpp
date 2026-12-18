@@ -629,6 +629,13 @@ TEST_F(CatalogTest, SynchronizesAndStreamsMixedContent) {
     add_file(104, "manual.pdf", "manual");
     add_file(105, "missing.bin", "game", true);
     add_file(106, "legacy.bin", nullptr);
+    add_file(107, "hack.bin", "hack");
+    add_file(108, "mod.bin", "mod");
+    add_file(109, "demo.bin", "demo");
+    add_file(110, "translation.bin", "translation");
+    add_file(111, "prototype.bin", "prototype");
+    add_file(112, "patch.bin", "patch");
+    add_file(113, "cheat.bin", "cheat");
 
     const Json page{
         {"items", Json::array({rom})},
@@ -688,13 +695,17 @@ TEST_F(CatalogTest, SynchronizesAndStreamsMixedContent) {
     catalog.initialize();
     romm::synchronize_catalog(catalog, api);
 
-    ASSERT_EQ(catalog.list_files().size(), 5u);
+    ASSERT_EQ(catalog.list_files().size(), 10u);
 
     EXPECT_TRUE(catalog.lookup("/nes/game.bin").has_value());
     EXPECT_TRUE(catalog.lookup("/nes/update.bin").has_value());
     EXPECT_TRUE(catalog.lookup("/nes/dlc.bin").has_value());
     EXPECT_TRUE(catalog.lookup("/nes/legacy.bin").has_value());
+    for (const std::string version : {"hack", "mod", "demo", "translation", "prototype"})
+        EXPECT_TRUE(catalog.lookup("/nes/" + version + ".bin").has_value()) << version;
     EXPECT_FALSE(catalog.lookup("/nes/manual.pdf").has_value());
+    EXPECT_FALSE(catalog.lookup("/nes/patch.bin").has_value());
+    EXPECT_FALSE(catalog.lookup("/nes/cheat.bin").has_value());
     EXPECT_FALSE(catalog.lookup("/nes/missing.bin").has_value());
 
     romm::RequestScheduler scheduler;
@@ -702,8 +713,8 @@ TEST_F(CatalogTest, SynchronizesAndStreamsMixedContent) {
     romm::ProgressiveDownloader downloader(cache);
     romm::VirtualLibrary library(catalog, cache, downloader);
 
-    EXPECT_EQ(library.list_files().size(), 5u);
-    EXPECT_EQ(library.list_files(false).size(), 4u);
+    EXPECT_EQ(library.list_files().size(), 10u);
+    EXPECT_EQ(library.list_files(false).size(), 9u);
 
     auto game = library.open_file(101);
     auto bios = library.open_file(romm::firmware_file_id(101));
