@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <chrono>
@@ -48,12 +49,14 @@ class RequestScheduler {
 class BlockCache {
   public:
     using Bytes = std::vector<unsigned char>;
+    // Cached blocks are shared with their readers, so that no block is copied under the lock.
+    using Block = std::shared_ptr<const Bytes>;
     using Json = RomMApi::Json;
     using Key = std::pair<std::uint64_t, std::uint64_t>;
     BlockCache(RomMApi&, RequestScheduler&, std::size_t block = 1048576,
                std::size_t capacity = 2147483648ULL, unsigned attempts = 3, double delay = .5,
                HttpOptions options = {});
-    Bytes fetch(const Json&, std::uint64_t, bool background = false,
+    Block fetch(const Json&, std::uint64_t, bool background = false,
                 const std::atomic_bool* cancel = nullptr);
     Bytes read(const Json&, std::uint64_t offset, std::size_t size);
     bool verify(const Json&);
@@ -75,7 +78,7 @@ class BlockCache {
     std::condition_variable cv_;
     std::set<Key> pending_;
     std::list<Key> lru_;
-    std::map<Key, std::pair<Bytes, std::list<Key>::iterator>> blocks_;
+    std::map<Key, std::pair<Block, std::list<Key>::iterator>> blocks_;
     std::map<std::uint64_t, std::string> etags_;
     std::map<std::uint64_t, StreamCode> invalid_;
     std::size_t bytes_ = 0;
@@ -96,6 +99,6 @@ class BlockCache {
     Json per_file_stats_locked() const;
     void valid(std::uint64_t);
     void invalidate(std::uint64_t, StreamCode);
-    Bytes once(const Json&, std::uint64_t, bool, const std::atomic_bool*);
+    Block once(const Json&, std::uint64_t, bool, const std::atomic_bool*);
 };
 } // namespace romm

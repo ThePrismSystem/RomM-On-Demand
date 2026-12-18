@@ -55,8 +55,57 @@ TEST(NativeStreaming, ConcurrentDeduplication) {
     Fixture f;
     auto a = std::async(std::launch::async, [&] { return f.cache.fetch(f.file, 0); });
     auto b = std::async(std::launch::async, [&] { return f.cache.fetch(f.file, 0, true); });
-    EXPECT_EQ(a.get(), b.get());
+    EXPECT_EQ(*a.get(), *b.get());
     EXPECT_EQ(f.requests.load(), 1u);
+}
+TEST(NativeStreaming, HandsOutACachedBlockWithoutCopyingIt) {
+    Fixture f;
+    f.cache.fetch(f.file, 0);
+    auto first = f.cache.fetch(f.file, 0), second = f.cache.fetch(f.file, 0);
+    EXPECT_EQ(*first, (BlockCache::Bytes{'a', 'b', 'c', 'd'}));
+    EXPECT_EQ(first.get(), second.get());
+}
+TEST(NativeStreaming, KeepsABlockWhileItIsInUse) {
+    Fixture f;
+    BlockCache small(f.api, f.scheduler, 4, 4, 1, 0);
+    auto used = small.fetch(f.file, 0);
+    small.fetch(f.file, 1);
+    EXPECT_FALSE(small.contains({42, 0}));
+    EXPECT_EQ(*used, (BlockCache::Bytes{'a', 'b', 'c', 'd'}));
+    EXPECT_EQ(small.stats()["cached_bytes"], 4);
+}
+TEST(NativeStreaming, ReadsGoOnWhileAFileIsVerified) {
+    const std::uint64_t block = 1 << 20, size = 128 * block;
+    RomMApi api("https://example.invalid", "test", "test",
+                [&](const std::string&, const std::map<std::string, std::string>& h,
+                    const HttpOptions&) {
+                    auto range = h.at("Range").substr(6);
+                    auto dash = range.find('-');
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    r.body.resize(std::stoull(range.substr(dash + 1)) - std::stoull(range) + 1);
+                    return r;
+                });
+    RequestScheduler scheduler;
+    BlockCache cache(api, scheduler, block, size, 1, 0);
+    Json file = {{"file_id", 7},
+                 {"filename", "zeros.bin"},
+                 {"size_bytes", size},
+                 {"md5_hash", "fde9e0818281836e4fc0edfede2b8762"}};
+    cache.read(file, 0, size);
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    auto verified = std::async(std::launch::async, [&] { return cache.verify(file); });
+    Clock::duration longest{};
+    while (verified.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        const auto before = Clock::now();
+        cache.read(file, 5 * block, 16);
+        longest = std::max(longest, Clock::now() - before);
+    }
+    EXPECT_TRUE(verified.get());
+    EXPECT_LT(longest, (Clock::now() - started) / 2);
 }
 TEST(NativeStreaming, RejectsMalformedRange) {
     Fixture f;
