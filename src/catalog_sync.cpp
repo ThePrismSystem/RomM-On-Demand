@@ -125,9 +125,21 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
+// The server's firmware, or none when it can't list it, so that the games still sync. Losing the
+// connection is different: the sync fails then, and keeps what is stored.
+static Json list_firmware(const RomMApi& api) {
+    try {
+        return api.get_firmware();
+    } catch (const HttpStatusError&) {
+        return Json::array();
+    } catch (const HttpProtocolError&) {
+        return Json::array();
+    }
+}
+
 static Json discover_firmware(const RomMApi& api) {
     auto result = Json::array();
-    const auto firmware = api.get_firmware();
+    const auto firmware = list_firmware(api);
 
     if (firmware.empty())
         return result;
@@ -139,42 +151,49 @@ static Json discover_firmware(const RomMApi& api) {
 
     std::map<std::uint64_t, std::string> platform_folders;
 
+    // Entries that can't be placed are skipped, so the games still sync.
     for (const auto& platform : platforms) {
-        const auto id = number(platform.at("id")).get<std::uint64_t>();
-        const auto folder = platform.at("fs_slug").get<std::string>();
+        try {
+            const auto id = number(platform.at("id")).get<std::uint64_t>();
+            const auto folder = platform.at("fs_slug").get<std::string>();
 
-        if (!safe_segment(folder))
-            throw std::runtime_error("Invalid firmware platform folder");
-
-        platform_folders.emplace(id, folder);
+            if (safe_segment(folder))
+                platform_folders.emplace(id, folder);
+        } catch (const std::exception&) {
+            continue;
+        }
     }
 
     for (const auto& file : firmware) {
-        if (flag(file, "missing_from_fs"))
+        try {
+            if (flag(file, "missing_from_fs"))
+                continue;
+
+            const auto remote_id = number(file.at("id")).get<std::uint64_t>();
+            const auto platform_id =
+                number(file.at("platform_id")).get<std::uint64_t>();
+
+            const auto& folder = platform_folders.at(platform_id);
+            const auto filename = file.at("file_name").get<std::string>();
+            const auto full_path = file.at("full_path").get<std::string>();
+
+            result.push_back({
+                {"file_id", firmware_file_id(remote_id)},
+                {"platform_id", platform_id},
+                {"platform_slug", folder},
+                {"filename", filename},
+                {"file_path", optional(file, "file_path")},
+                {"full_path", full_path},
+                {"virtual_path", firmware_path(folder, filename, full_path)},
+                {"size_bytes", number(file.at("file_size_bytes"))},
+                {"updated_at", optional(file, "updated_at")},
+                {"md5_hash", optional(file, "md5_hash")},
+                {"sha1_hash", optional(file, "sha1_hash")},
+                {"crc_hash", optional(file, "crc_hash")}
+            });
+        } catch (const std::exception&) {
             continue;
-
-        const auto remote_id = number(file.at("id")).get<std::uint64_t>();
-        const auto platform_id =
-            number(file.at("platform_id")).get<std::uint64_t>();
-
-        const auto& folder = platform_folders.at(platform_id);
-        const auto filename = file.at("file_name").get<std::string>();
-        const auto full_path = file.at("full_path").get<std::string>();
-
-        result.push_back({
-            {"file_id", firmware_file_id(remote_id)},
-            {"platform_id", platform_id},
-            {"platform_slug", folder},
-            {"filename", filename},
-            {"file_path", optional(file, "file_path")},
-            {"full_path", full_path},
-            {"virtual_path", firmware_path(folder, filename, full_path)},
-            {"size_bytes", number(file.at("file_size_bytes"))},
-            {"updated_at", optional(file, "updated_at")},
-            {"md5_hash", optional(file, "md5_hash")},
-            {"sha1_hash", optional(file, "sha1_hash")},
-            {"crc_hash", optional(file, "crc_hash")}
-        });
+        }
     }
 
     return result;
