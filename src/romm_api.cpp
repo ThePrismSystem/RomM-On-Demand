@@ -98,7 +98,7 @@ RomMApi::Json RomMApi::get_json(const std::string& endpoint,
         return Json::array();
 
     if (response.status != 200)
-        throw HttpError("Unexpected RomM HTTP status: " + std::to_string(response.status));
+        throw HttpStatusError("Unexpected RomM HTTP status: " + std::to_string(response.status));
 
     try {
         return Json::parse(response.body.begin(), response.body.end());
