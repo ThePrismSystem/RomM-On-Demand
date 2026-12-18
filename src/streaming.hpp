@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <chrono>
@@ -49,6 +50,8 @@ class RequestScheduler {
 class BlockCache {
   public:
     using Bytes = std::vector<unsigned char>;
+    // Cached blocks are shared with their readers, so that no block is copied under the lock.
+    using Block = std::shared_ptr<const Bytes>;
     using Json = RomMApi::Json;
     using Key = std::pair<std::uint64_t, std::uint64_t>;
     BlockCache(RomMApi&, RequestScheduler&, std::size_t block = 1048576,
@@ -58,7 +61,7 @@ class BlockCache {
                 const std::atomic_bool* cancel = nullptr);
     // Bytes from the start of block `first`: that block alone when it is cached, otherwise it and
     // the missing blocks after it, up to `last`, downloaded in one request.
-    Bytes fetch_run(const Json&, std::uint64_t first, std::uint64_t last, bool background = false,
+    Block fetch_run(const Json&, std::uint64_t first, std::uint64_t last, bool background = false,
                     const std::atomic_bool* cancel = nullptr);
     // The most blocks one request may download.
     std::uint64_t run_blocks() const;
@@ -91,7 +94,7 @@ class BlockCache {
     std::condition_variable cv_;
     std::set<Key> pending_;
     std::list<Key> lru_;
-    std::map<Key, std::pair<Bytes, std::list<Key>::iterator>> blocks_;
+    std::map<Key, std::pair<Block, std::list<Key>::iterator>> blocks_;
     std::map<std::uint64_t, std::string> etags_;
     std::map<std::uint64_t, StreamCode> invalid_;
     std::size_t bytes_ = 0;
@@ -115,7 +118,7 @@ class BlockCache {
     void valid(std::uint64_t);
     void invalidate(std::uint64_t, StreamCode);
     // Adds a block to RAM, evicting the least recently used blocks to make room.
-    void insert_locked(Key, Bytes);
-    Bytes once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*);
+    void insert_locked(Key, Block);
+    Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*);
 };
 } // namespace romm
