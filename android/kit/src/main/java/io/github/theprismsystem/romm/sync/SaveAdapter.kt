@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package io.github.theprismsystem.romm.sync
+
+import kotlinx.serialization.Serializable
+import java.io.File
+
+/**
+ * A game whose saves sync with RomM. [key] names the game on the device (a game ID or title ID),
+ * [baseName] names its files on RomM, and [detail] carries whatever else the host needs to find the
+ * save again later (it is stored with saves waiting to upload).
+ */
+@Serializable
+data class SaveTarget(
+    val key: String,
+    val romId: Long,
+    val title: String,
+    val baseName: String,
+    val detail: String = "",
+)
+
+/** Where a host keeps a game's saves. */
+interface SaveAdapter {
+    /** RomM's emulator tag for this host's saves and states, such as "eden". */
+    val emulator: String
+
+    /** The number of save state slots synced; 0 when the host has no states to sync. */
+    val stateSlots: Int get() = 0
+
+    /** The game at [path] if its saves sync with RomM; null for a game RomM doesn't have. */
+    fun target(path: String): SaveTarget?
+
+    /** The folder the archive's entry names are relative to. */
+    fun saveRoot(target: SaveTarget): File
+
+    /** The files that make up the game's in-game save. */
+    fun saveMembers(target: SaveTarget): List<SaveMember>
+
+    /** Whether an archive entry may be written for this game. */
+    fun accepts(target: SaveTarget, entryName: String): Boolean
+
+    /** The save state file of a slot, from 1 to [stateSlots]. */
+    fun stateFile(target: SaveTarget, slot: Int): File? = null
+
+    /** The name the in-game save is uploaded under. */
+    fun saveFileName(target: SaveTarget): String = "${target.baseName}.saves.zip"
+}

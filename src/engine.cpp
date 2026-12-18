@@ -23,6 +23,8 @@ struct romm_engine {
     std::filesystem::path staged_path;
     // Folder names visible in the staged catalog; guarded like staged_path.
     Catalog::Platforms staged_platforms;
+    // Folder names the library shows; set with it.
+    Catalog::Platforms visible;
     std::unique_ptr<RomMApi> api;
     std::unique_ptr<RequestScheduler> scheduler;
     // Declared before the cache so that it outlives it.
@@ -42,6 +44,24 @@ struct romm_engine {
         }
     }
 };
+#if defined(__SWITCH__) && defined(ROMM_SWITCH_VALIDATOR_DIAGNOSTICS)
+
+static thread_local const char* switch_connect_stage = "Not started";
+
+extern "C" const char* romm_switch_connect_stage() noexcept {
+    return switch_connect_stage;
+}
+
+extern "C" void romm_switch_reset_sqlite_error() noexcept;
+
+#define ROMM_CONNECT_STAGE(value) (switch_connect_stage = value)
+
+#else
+
+#define ROMM_CONNECT_STAGE(value) ((void)0)
+
+#endif
+
 namespace {
 struct PlatformFilter {
     std::optional<std::vector<std::uint64_t>> ids; // std::nullopt: every platform
@@ -128,6 +148,65 @@ void require_connected(romm_engine_t* e) {
     if (!e->library)
         throw StateError{};
 }
+// The parts that stream files, built from the settings.
+struct Streaming {
+    std::unique_ptr<RequestScheduler> scheduler;
+    std::unique_ptr<DiskCache> disk;
+    std::unique_ptr<BlockCache> cache;
+    std::unique_ptr<ProgressiveDownloader> downloader;
+    std::unique_ptr<VirtualLibrary> library;
+};
+Streaming make_streaming(Settings& settings, RomMApi& api, Catalog& catalog,
+                         const Catalog::Platforms& visible) {
+    Streaming out;
+    auto& s = settings.at("cache");
+    auto workers = s.at("background_workers").get<unsigned>();
+    ROMM_CONNECT_STAGE("Create request scheduler");
+    out.scheduler =
+        std::make_unique<RequestScheduler>(s.at("foreground_slots").get<unsigned>(), workers);
+    HttpOptions options;
+    options.connect_timeout_ms = milliseconds(s["timeout"][0].get<double>());
+    options.transfer_timeout_ms = milliseconds(s["timeout"][1].get<double>());
+    ROMM_CONNECT_STAGE("Create storage cache");
+    auto& stored = s.at("disk");
+    auto stored_path = stored.at("path").get<std::string>();
+    if (!stored_path.empty())
+        out.disk = std::make_unique<DiskCache>(std::filesystem::u8path(stored_path),
+                                               mib(stored, "max_size_mib"),
+                                               block_size_bytes(settings));
+    ROMM_CONNECT_STAGE("Create block cache");
+    out.cache = std::make_unique<BlockCache>(
+        api, *out.scheduler, block_size_bytes(settings), mib(s, "max_size_mib"),
+        s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options,
+        out.disk.get());
+    auto& a = s["read_ahead"];
+    ROMM_CONNECT_STAGE("Create progressive downloader");
+    out.downloader = std::make_unique<ProgressiveDownloader>(
+        *out.cache, s["initial_buffer_blocks"].get<size_t>(), workers, a["enabled"].get<bool>(),
+        a["maximum_blocks"].get<size_t>(), a["maximum_cache_fraction"].get<double>());
+    ROMM_CONNECT_STAGE("Construct virtual library");
+    out.library = std::make_unique<VirtualLibrary>(catalog, *out.cache, *out.downloader,
+                                                   s["progressive"], visible);
+    return out;
+}
+// Publishes the streaming parts; the library last, as it marks the engine connected.
+void start_streaming(romm_engine& e, Streaming s) {
+    e.scheduler = std::move(s.scheduler);
+    e.disk = std::move(s.disk);
+    e.cache = std::move(s.cache);
+    e.downloader = std::move(s.downloader);
+    e.library = std::move(s.library);
+}
+// Stops and drops the streaming parts; the API session stays.
+void stop_streaming(romm_engine& e) {
+    e.scheduler->shutdown();
+    e.library->shutdown();
+    e.library.reset();
+    e.downloader.reset();
+    e.cache.reset();
+    e.disk.reset();
+    e.scheduler.reset();
+}
 } // namespace
 extern "C" {
 
@@ -212,9 +291,12 @@ romm_result_t romm_engine_set_settings(romm_engine_t* e, const char* settings_js
 
     return protect([&] {
         std::lock_guard<std::mutex> lifecycle(e->lifecycle_gate);
+        std::lock_guard<std::mutex> refresh(e->refresh_gate);
         std::unique_lock<std::shared_mutex> lock(e->gate);
 
-        if (e->library)
+        // Connected, the streaming parts are rebuilt with the new settings, which only waits
+        // for open files and background downloads to end.
+        if (e->library && (!e->library->idle() || !e->downloader->idle()))
             throw StateError{};
 
         const auto updates = Settings::parse(settings_json);
@@ -228,8 +310,15 @@ romm_result_t romm_engine_set_settings(romm_engine_t* e, const char* settings_js
 
         auto old_path = stored_cache_path(e->settings);
         e->settings = SettingsStore(e->root / "config.json").save(candidate);
+        bool connected = e->library != nullptr;
+        if (connected)
+            stop_streaming(*e);
         if (!old_path.empty() && old_path != stored_cache_path(e->settings))
             DiskCache::erase_directory(std::filesystem::u8path(old_path));
+        if (connected) {
+            Catalog catalog(e->catalog_path);
+            start_streaming(*e, make_streaming(e->settings, *e->api, catalog, e->visible));
+        }
     });
 }
 
@@ -327,23 +416,6 @@ romm_result_t romm_engine_forget_connection(romm_engine_t* e) {
     });
 }
 
-#if defined(__SWITCH__) && defined(ROMM_SWITCH_VALIDATOR_DIAGNOSTICS)
-
-static thread_local const char* switch_connect_stage = "Not started";
-
-extern "C" const char* romm_switch_connect_stage() noexcept {
-    return switch_connect_stage;
-}
-
-extern "C" void romm_switch_reset_sqlite_error() noexcept;
-
-#define ROMM_CONNECT_STAGE(value) (switch_connect_stage = value)
-
-#else
-
-#define ROMM_CONNECT_STAGE(value) ((void)0)
-
-#endif
 
 romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
     if (!e)
@@ -389,43 +461,12 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
-        auto& s = e->settings.at("cache");
-        auto workers = s.at("background_workers").get<unsigned>();
-        ROMM_CONNECT_STAGE("Create request scheduler");
-        auto scheduler =
-            std::make_unique<RequestScheduler>(s.at("foreground_slots").get<unsigned>(), workers);
-        HttpOptions options;
-        options.connect_timeout_ms = milliseconds(s["timeout"][0].get<double>());
-        options.transfer_timeout_ms = milliseconds(s["timeout"][1].get<double>());
-        ROMM_CONNECT_STAGE("Create storage cache");
-        std::unique_ptr<DiskCache> disk;
-        auto& stored = s.at("disk");
-        auto stored_path = stored.at("path").get<std::string>();
-        if (!stored_path.empty())
-            disk = std::make_unique<DiskCache>(std::filesystem::u8path(stored_path),
-                                               mib(stored, "max_size_mib"),
-                                               block_size_bytes(e->settings));
-        ROMM_CONNECT_STAGE("Create block cache");
-        auto cache = std::make_unique<BlockCache>(
-            *api, *scheduler, block_size_bytes(e->settings), mib(s, "max_size_mib"),
-            s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options,
-            disk.get());
-        auto& a = s["read_ahead"];
-        ROMM_CONNECT_STAGE("Create progressive downloader");
-        auto downloader = std::make_unique<ProgressiveDownloader>(
-            *cache, s["initial_buffer_blocks"].get<size_t>(), workers, a["enabled"].get<bool>(),
-            a["maximum_blocks"].get<size_t>(), a["maximum_cache_fraction"].get<double>());
-        ROMM_CONNECT_STAGE("Construct virtual library");
-        auto library = std::make_unique<VirtualLibrary>(catalog, *cache, *downloader,
-                                                        s["progressive"], filter.visible);
+        auto streaming = make_streaming(e->settings, *api, catalog, filter.visible);
         ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
-        e->scheduler = std::move(scheduler);
-        e->disk = std::move(disk);
-        e->cache = std::move(cache);
-        e->downloader = std::move(downloader);
+        e->visible = std::move(filter.visible);
         ROMM_CONNECT_STAGE("Complete connection");
-        e->library = std::move(library);
+        start_streaming(*e, std::move(streaming));
     });
 }
 
@@ -461,13 +502,7 @@ romm_result_t romm_engine_disconnect(romm_engine_t* e) {
             std::filesystem::remove_all(e->staged_path);
             e->staged_path.clear();
         }
-        e->scheduler->shutdown();
-        e->library->shutdown();
-        e->library.reset();
-        e->downloader.reset();
-        e->cache.reset();
-        e->disk.reset();
-        e->scheduler.reset();
+        stop_streaming(*e);
         e->api.reset();
     });
 }
@@ -531,6 +566,7 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
         if (!same)
             e->cache->clear();
         replace_file(e->staged_path / "catalog.db", e->catalog_path);
+        e->visible = e->staged_platforms;
         if (!same)
             e->library = std::move(candidate);
         std::error_code ec;

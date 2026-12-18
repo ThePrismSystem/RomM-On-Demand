@@ -116,7 +116,8 @@ ROMM_API romm_result_t romm_engine_get_settings(romm_engine_t* engine, char* buf
                                                 size_t capacity, size_t* required);
 
 /* Merge supplied settings into current configuration.
- * Changes are persisted and require a disconnected engine. */
+ * Changes are persisted. A connected engine applies them at once while no file is open
+ * or downloading in the background, and returns ROMM_ERROR_INVALID_STATE otherwise. */
 ROMM_API romm_result_t romm_engine_set_settings(romm_engine_t* engine, const char* settings_json);
 
 /* Restore and persist default settings while disconnected. */

@@ -245,7 +245,7 @@ JSON-returning functions use a two-call buffer contract: pass NULL and zero capa
 
 Check every result against ROMM_OK and use `romm_result_string` for error descriptions. Network operations may block; interactive hosts should run them outside their UI thread.
 
-Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. Changes require a disconnected engine. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters.
+Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. A connected engine applies changes at once when no file is open or downloading in the background; otherwise it returns `ROMM_ERROR_INVALID_STATE`, so retry once the game closes. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters.
 
 See [romm.h](include/romm/romm.h) for all public declarations and API contracts.
 
