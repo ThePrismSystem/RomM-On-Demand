@@ -6,11 +6,13 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class RomMHashTest {
     @Test
@@ -42,6 +44,13 @@ class RomMHashTest {
         assertEquals(entries.map { it.name }, read.map { it.name })
         assertArrayEquals(entries[1].data, read[1].data)
         assertEquals(RomMHash.zipContents(entries), RomMHash.zipContents(read))
+    }
+
+    @Test
+    fun whatIsNotAnArchiveIsRefused() {
+        for (other in listOf("<html>Sign in</html>".toByteArray(), ByteArray(0), SaveArchive.write(emptyList()))) {
+            assertThrows(IllegalArgumentException::class.java) { SaveArchive.read(other) }
+        }
     }
 }
 
@@ -82,8 +91,8 @@ class RemoteSelectionTest {
             asset(2, "Game.saves [2].zip", updated = "2026-12-17T12:00:00.5+00:00"),
             asset(3, "Game.srm", emulator = "mgba", updated = "2026-12-18T00:00:00+00:00"),
         )
-        assertEquals(2L, RemoteSelection.newestSave(saves)?.id)
-        assertNull(RemoteSelection.newestSave(emptyList()))
+        assertEquals(2L, RemoteSelection.savesNewestFirst(saves).firstOrNull()?.id)
+        assertNull(RemoteSelection.savesNewestFirst(emptyList()).firstOrNull())
     }
 
     @Test
@@ -98,6 +107,28 @@ class RemoteSelectionTest {
         } finally {
             RemoteSelection.emulator = "dolphin"
         }
+    }
+
+    @Test
+    fun leavesOutTheSavesOfAnotherVersionOfTheGame() {
+        val saves = listOf(
+            asset(1, "Kirby (USA).saves [1].zip", updated = "2026-12-17T10:00:00+00:00"),
+            asset(2, "Kirby (USA) (Rev 1).saves [2].zip", updated = "2026-12-17T11:00:00+00:00"),
+            asset(3, "Kirby (Europe).saves [3].zip", updated = "2026-12-17T12:00:00+00:00"),
+            asset(4, "Renamed since.saves [4].zip", updated = "2026-12-17T13:00:00+00:00"),
+        )
+        val others = setOf("Kirby (Europe)", "GKYP01", "Kirby (USA) (Rev 1)", "GKYE02")
+        assertEquals(
+            listOf(4L, 1L),
+            RemoteSelection.savesNewestFirst(saves, GameNames(setOf("Kirby (USA)", "GKYE01"), others)).map { it.id },
+        )
+        // Seen from the other version, whose name the first one's is a part of.
+        assertEquals(
+            listOf(4L, 2L),
+            RemoteSelection.savesNewestFirst(
+                saves, GameNames(setOf("Kirby (USA) (Rev 1)"), setOf("Kirby (USA)", "Kirby (Europe)")),
+            ).map { it.id },
+        )
     }
 
     @Test
@@ -136,6 +167,59 @@ class SaveSetsTest {
         assertFalse(File(title, "old.bin").exists())
         assertEquals("new", File(title, "sub/new.bin").readText())
         assertEquals("keep", File(root, "0100000000020000/other.bin").readText())
+    }
+
+    private fun savedTitle(root: File): List<SaveMember> {
+        val title = File(root, "0100000000010000").apply { mkdirs() }
+        return listOf("a.bin", "b.bin").map { name ->
+            SaveMember("0100000000010000/$name", File(title, name).apply { writeText("old $name") })
+        }
+    }
+
+    private fun filesIn(root: File) =
+        root.walkTopDown().filter { it.isFile }.associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+
+    @Test
+    fun anEmptySetNeverDeletesTheSave() {
+        val root = temp.newFolder("save")
+        val current = savedTitle(root)
+        val before = filesIn(root)
+        assertFalse(SaveSets.apply(root, current, emptyList(), ::inTitle))
+        assertEquals(before, filesIn(root))
+    }
+
+    @Test
+    fun aSetThatCannotBeWrittenLeavesTheSaveAsItWas() {
+        val root = temp.newFolder("save")
+        val current = savedTitle(root)
+        val before = filesIn(root)
+        val incoming = listOf(
+            ArchiveEntry("0100000000010000/a.bin", "new".toByteArray()),
+            ArchiveEntry("0100000000010000/b.bin/inside-a-file", "new".toByteArray()),
+        )
+        assertThrows(IOException::class.java) { SaveSets.apply(root, current, incoming, ::inTitle) }
+        assertEquals(before, filesIn(root))
+    }
+
+    @Test
+    fun aSetThatCannotBePutInPlaceLeavesTheSaveAsItWas() {
+        val root = temp.newFolder("save")
+        val current = savedTitle(root)
+        File(root, "0100000000010000/c.bin/full").apply { parentFile!!.mkdirs() }.writeText("in the way")
+        val before = filesIn(root)
+        val incoming = listOf("a.bin", "c.bin").map { ArchiveEntry("0100000000010000/$it", "new".toByteArray()) }
+        assertThrows(IOException::class.java) { SaveSets.apply(root, current, incoming, ::inTitle) }
+        assertEquals(before, filesIn(root))
+    }
+
+    @Test
+    fun filesAnInterruptedRestoreLeftBehindAreNotPartOfTheSave() {
+        val root = temp.newFolder("save")
+        val current = savedTitle(root)
+        val left = listOf(".a.bin.romm-partial", ".a.bin.romm-old").map { name ->
+            SaveMember("0100000000010000/$name", File(root, "0100000000010000/$name").apply { writeText("x") })
+        }
+        assertEquals(current, SaveSets.withoutLeftovers(current + left))
     }
 
     @Test

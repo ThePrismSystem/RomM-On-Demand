@@ -11,26 +11,21 @@ import io.github.theprismsystem.romm.R
 import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.RomMNative
 import io.github.theprismsystem.romm.RomMPaths
+import io.github.theprismsystem.romm.sync.SyncStateStore.Companion.savesKey
+import io.github.theprismsystem.romm.sync.SyncStateStore.Companion.stateKey
+import io.github.theprismsystem.romm.writeAtomically
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
-
-@Serializable
-private data class SyncStateFile(
-    val synced: Map<String, String> = emptyMap(),
-    val pending: List<SaveTarget> = emptyList(),
-    /** RomM versions the player turned down in the save picker, by the same keys as [synced]. */
-    val declined: Map<String, String> = emptyMap(),
-)
 
 /** A screen the save picker can be shown on; null while there is none. */
 fun interface SavePickerHost {
@@ -48,8 +43,11 @@ object RomMSaveSync {
     private const val PICKER_TAG = "romm-save-picker"
     private const val MENU_REQUEST = "menu:"
 
-    private val json = Json { ignoreUnknownKeys = true }
-    private val lock = Any()
+    private val remembered = SyncStateStore({ File(RomMManager.rommDirectory(), "sync-state.json") }) { Log.w(TAG, it) }
+
+    /** One transfer at a time: an upload must not read a save while a download replaces it. */
+    private val transfers = Mutex()
+    private val menuGates = MenuGates()
     private val holds = BootHolds(System::currentTimeMillis, HOLD_FRESH_MS)
 
     /** RomM's lists for a game and what the picker offers from them (null: nothing to ask). */
@@ -86,7 +84,10 @@ object RomMSaveSync {
     fun holdBoot(path: String, host: SavePickerHost, resume: () -> Unit): Boolean {
         if (adapter == null || !RomMManager.prefs.hasCredentials) return false
         return when (holds.hold(path, resume)) {
-            BootHolds.Hold.PROCEED -> false
+            BootHolds.Hold.PROCEED -> {
+                menuGates.close(path)
+                false
+            }
             BootHolds.Hold.WAIT -> {
                 hosts[path] = host
                 show(path)
@@ -95,9 +96,14 @@ object RomMSaveSync {
             BootHolds.Hold.START -> {
                 hosts[path] = host
                 RomMManager.scope.launch {
-                    pullBeforeBoot(path)
-                    hosts.remove(path)
-                    holds.finished(path)?.let { withContext(Dispatchers.Main) { it() } }
+                    try {
+                        pullBeforeBoot(path)
+                    } catch (e: Exception) {
+                        report("Download", e)
+                    } finally {
+                        hosts.remove(path)
+                        holds.finished(path)?.let { withContext(Dispatchers.Main) { it() } }
+                    }
                 }
                 true
             }
@@ -131,7 +137,8 @@ object RomMSaveSync {
             val selection = ask(key, offer)
             hosts.remove(key)
             if (selection == null) return@launch
-            runCatching { apply(prepared, selection, BootGate()) }
+            val gate = menuGates.open(path)
+            runCatching { transfers.withLock { apply(prepared, selection, gate) } }
                 .onSuccess { toast(R.string.romm_saves_applied) }
                 .onFailure { report("Download", it) }
         }
@@ -147,8 +154,11 @@ object RomMSaveSync {
             val target = resolve(path) ?: return@async null
             markPending(target)
             runCatching {
-                val prepared = prepare(target, anytime = false)
-                if (prepared.offer == null) null.also { pullAutomatically(prepared, gate) } else prepared
+                // Also waits for a version just picked from the menu to be in place.
+                transfers.withLock {
+                    val prepared = prepare(target, anytime = false)
+                    if (prepared.offer == null) null.also { pullAutomatically(prepared, gate) } else prepared
+                }
             }.onFailure { report("Download", it) }.getOrNull()
         }
         var asking: Prepared? = null
@@ -159,13 +169,14 @@ object RomMSaveSync {
             // Time spent in the picker doesn't count against the limit.
             val selection = ask(path, offer) ?: SaveSelection.NONE
             val applying = RomMManager.scope.async {
-                runCatching { apply(offered, selection, gate) }.onFailure { report("Download", it) }
+                runCatching { transfers.withLock { apply(offered, selection, gate) } }.onFailure { report("Download", it) }
             }
             if (withTimeoutOrNull(PULL_TIMEOUT_MS) { applying.await() } == null) {
                 Log.w(TAG, "Applying the chosen saves timed out; booting with the device's saves")
             }
         }
         gate.close()
+        menuGates.close(path)
         if (!looked) Log.w(TAG, "Save download timed out; booting with the device's saves")
     }
 
@@ -189,7 +200,7 @@ object RomMSaveSync {
     fun afterExit(path: String) {
         RomMManager.scope.launch {
             val target = resolve(path) ?: return@launch
-            runCatching { push(target) }
+            runCatching { transfers.withLock { push(target) } }
                 .onSuccess { clearPending(target) }
                 .onFailure { report("Upload", it) }
         }
@@ -197,14 +208,14 @@ object RomMSaveSync {
 
     /** Uploads saves of games whose last session ended without an upload (killed, offline). */
     suspend fun catchUp() {
-        for (target in readState().pending) {
-            runCatching { push(target) }
+        for (target in remembered.read().pending) {
+            runCatching { transfers.withLock { push(target) } }
                 .onSuccess { clearPending(target) }
                 .onFailure { Log.w(TAG, "Catch-up upload for ${target.key} failed: ${it.message}") }
         }
     }
 
-    fun pendingCount(): Int = readState().pending.size
+    fun pendingCount(): Int = remembered.read().pending.size
 
     private fun syncsStates(): Boolean = RomMManager.prefs.syncStates && (adapter?.stateSlots ?: 0) > 0
 
@@ -214,16 +225,24 @@ object RomMSaveSync {
         return runCatching { adapter?.target(path) }.getOrNull()
     }
 
-    private fun client(): RomMApiClient? = RomMManager.prefs.credentials?.let(::RomMApiClient)
+    private fun client(): RomMApiClient =
+        RomMManager.prefs.credentials?.let(::RomMApiClient) ?: error("Not signed in to RomM")
 
     private fun requireAdapter(): SaveAdapter = adapter ?: error("Save sync isn't installed")
 
-    private fun localSet(target: SaveTarget): List<SaveMember> = requireAdapter().saveMembers(target)
+    private fun localSet(target: SaveTarget): List<SaveMember> =
+        SaveSets.withoutLeftovers(requireAdapter().saveMembers(target))
+
+    private fun names(target: SaveTarget): GameNames {
+        val others = RomMManager.otherVersions(target.romId, target.key)
+        return GameNames(
+            own = setOf(target.baseName, target.key),
+            others = others.keys + others.values.map { it.fileName.substringBeforeLast('.') }.filter { it.isNotEmpty() },
+        )
+    }
 
     private fun allowed(target: SaveTarget): (String) -> Boolean =
         { name -> SaveSets.isSafeRelative(name) && requireAdapter().accepts(target, name) }
-
-    private fun saveRoot(target: SaveTarget): File = requireAdapter().saveRoot(target)
 
     private fun slots(): IntRange = 1..(adapter?.stateSlots ?: 0)
 
@@ -237,16 +256,16 @@ object RomMSaveSync {
 
     /** RomM's lists for the game, and what the picker would offer from them. */
     private fun prepare(target: SaveTarget, anytime: Boolean): Prepared {
-        val api = client() ?: error("Not signed in to RomM")
+        val api = client()
         val prefs = RomMManager.prefs
-        val saves = if (prefs.syncSaves) RemoteSelection.savesNewestFirst(api.listSaves(target.romId)) else emptyList()
+        val saves = if (prefs.syncSaves) RemoteSelection.savesNewestFirst(api.listSaves(target.romId), names(target)) else emptyList()
         val states = if (syncsStates()) api.listStates(target.romId) else emptyList()
         val save = SetStatus(
-            if (prefs.syncSaves) localSaveHash(target) else null, synced(savesKey(target)), declined(savesKey(target)),
+            if (prefs.syncSaves) localSaveHash(target) else null, remembered.synced(savesKey(target)), remembered.declined(savesKey(target)),
         )
         val slots = if (!syncsStates()) emptyMap() else slots().associateWith { slot ->
             val key = stateKey(target, slot)
-            SetStatus(localStateHash(target, slot), synced(key), declined(key))
+            SetStatus(localStateHash(target, slot), remembered.synced(key), remembered.declined(key))
         }
         val newestStates = RemoteSelection.newestStatesBySlot(states, target.key)
         return Prepared(target, SavePicker.offer(target.title, anytime, save, saves, slots, newestStates), saves, states)
@@ -257,13 +276,12 @@ object RomMSaveSync {
      * device's copy change anything.
      */
     private fun apply(prepared: Prepared, selection: SaveSelection, gate: BootGate) {
-        val api = client() ?: return
+        val api = client()
         val target = prepared.target
         val offer = prepared.offer ?: return
 
         if (offer.saves.isNotEmpty()) {
-            val members = localSet(target)
-            val entries = SaveSets.readEntries(members)
+            val entries = SaveSets.readEntries(localSet(target))
             val localHash = entries.takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
             val chosen = selection.saveId?.let { id -> prepared.saves.firstOrNull { it.id == id } }
             val plan = SavePicker.plan(chosen, localHash, prepared.saves)
@@ -272,19 +290,7 @@ object RomMSaveSync {
                 if (plan.uploadLocalFirst) {
                     api.uploadSave(target.romId, requireAdapter().saveFileName(target), SaveArchive.write(entries))
                 }
-                if (download == null) {
-                    record(savesKey(target), plan, null)
-                } else {
-                    val incoming = SaveArchive.read(api.downloadSave(download.id))
-                    var applied = false
-                    gate.write { applied = SaveSets.apply(saveRoot(target), members, incoming, allowed(target)) }
-                    if (applied) {
-                        record(savesKey(target), plan, RomMHash.zipContents(incoming))
-                        Log.i(TAG, "Restored ${target.key} saves from RomM")
-                    } else {
-                        Log.w(TAG, "Didn't apply RomM save for ${target.key}")
-                    }
-                }
+                record(savesKey(target), plan, download?.let { restoreSaves(target, it.id, gate) })
             }
         }
 
@@ -297,19 +303,33 @@ object RomMSaveSync {
             val download = plan.download
             if (offer.anytime && download == null) continue
             if (plan.uploadLocalFirst && bytes != null) api.uploadState(target.romId, file.name, bytes)
-            if (download == null) {
-                record(stateKey(target, state.slot), plan, null)
-            } else {
-                val incoming = api.downloadState(download.id)
-                if (gate.write { writeAtomically(file, incoming) }) {
-                    record(stateKey(target, state.slot), plan, RomMHash.file(incoming))
-                }
-            }
+            record(stateKey(target, state.slot), plan, download?.let { restoreState(file, it.id, gate) })
         }
         RomMManager.prefs.lastSyncStatus = "${target.title} synced ${now()}"
     }
 
-    private fun record(key: String, plan: ChoicePlan, downloaded: String?) = updateState { state ->
+    /** Replaces the game's save with one of RomM's; returns its hash. Throws if it couldn't. */
+    private fun restoreSaves(target: SaveTarget, id: Long, gate: BootGate): String {
+        val entries = SaveArchive.read(client().downloadSave(id))
+        writeBeforeBoot(gate) {
+            check(SaveSets.apply(requireAdapter().saveRoot(target), localSet(target), entries, allowed(target))) {
+                "RomM's save doesn't fit this game"
+            }
+        }
+        Log.i(TAG, "Restored ${target.key} saves from RomM")
+        return RomMHash.zipContents(entries)
+    }
+
+    private fun restoreState(file: File, id: Long, gate: BootGate): String {
+        val bytes = client().downloadState(id)
+        writeBeforeBoot(gate) { file.writeAtomically(bytes) }
+        return RomMHash.file(bytes)
+    }
+
+    private fun writeBeforeBoot(gate: BootGate, action: () -> Unit) =
+        check(gate.write(action)) { "The game started before its save arrived" }
+
+    private fun record(key: String, plan: ChoicePlan, downloaded: String?) = remembered.update { state ->
         val synced = plan.syncedAfter ?: downloaded
         state.copy(
             synced = if (synced != null) state.synced + (key to synced) else state.synced,
@@ -318,31 +338,19 @@ object RomMSaveSync {
     }
 
     private fun turnedDown(key: String, remote: RemoteAsset?): Boolean =
-        remote?.contentHash != null && remote.contentHash == declined(key)
+        remote?.contentHash != null && remote.contentHash == remembered.declined(key)
 
     /** Today's automatic pull, for when there's nothing to ask; never takes a turned-down version. */
     private fun pullAutomatically(prepared: Prepared, gate: BootGate) {
         val target = prepared.target
-        val api = client() ?: return
         val prefs = RomMManager.prefs
 
         if (prefs.syncSaves) {
-            val members = localSet(target)
-            val local = members.takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(SaveSets.readEntries(it)) }
+            val local = localSaveHash(target)
             val remote = prepared.saves.firstOrNull()
             val key = savesKey(target)
-            when (SyncDecision.decide(local, remote?.contentHash, synced(key))) {
-                SyncAction.DOWNLOAD -> if (!turnedDown(key, remote)) {
-                    val entries = SaveArchive.read(api.downloadSave(remote!!.id))
-                    var applied = false
-                    gate.write { applied = SaveSets.apply(saveRoot(target), members, entries, allowed(target)) }
-                    if (applied) {
-                        setSynced(key, RomMHash.zipContents(entries))
-                        Log.i(TAG, "Restored ${target.key} saves from RomM")
-                    } else {
-                        Log.w(TAG, "Didn't apply RomM save for ${target.key}")
-                    }
-                }
+            when (SyncDecision.decide(local, remote?.contentHash, remembered.synced(key))) {
+                SyncAction.DOWNLOAD -> if (!turnedDown(key, remote)) setSynced(key, restoreSaves(target, remote!!.id, gate))
                 SyncAction.NOTHING -> local?.let { setSynced(key, it) }
                 SyncAction.CONFLICT -> toast(R.string.romm_save_conflict)
                 SyncAction.UPLOAD -> Unit
@@ -356,11 +364,8 @@ object RomMSaveSync {
                 val local = file.takeIf { it.isFile }?.let { RomMHash.file(it.readBytes()) }
                 val asset = remote[slot]
                 val key = stateKey(target, slot)
-                when (SyncDecision.decide(local, asset?.contentHash, synced(key))) {
-                    SyncAction.DOWNLOAD -> if (!turnedDown(key, asset)) {
-                        val bytes = api.downloadState(asset!!.id)
-                        if (gate.write { writeAtomically(file, bytes) }) setSynced(key, RomMHash.file(bytes))
-                    }
+                when (SyncDecision.decide(local, asset?.contentHash, remembered.synced(key))) {
+                    SyncAction.DOWNLOAD -> if (!turnedDown(key, asset)) setSynced(key, restoreState(file, asset!!.id, gate))
                     SyncAction.NOTHING -> local?.let { setSynced(key, it) }
                     else -> Unit
                 }
@@ -369,18 +374,18 @@ object RomMSaveSync {
     }
 
     private fun push(target: SaveTarget) {
-        val api = client() ?: return
+        val api = client()
         val prefs = RomMManager.prefs
         var conflict = false
 
         if (prefs.syncSaves) {
             val entries = SaveSets.readEntries(localSet(target))
             val local = entries.takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
-            val remote = RemoteSelection.newestSave(api.listSaves(target.romId))
+            val remote = RemoteSelection.savesNewestFirst(api.listSaves(target.romId), names(target)).firstOrNull()
             val key = savesKey(target)
-            when (SyncDecision.decide(local, remote?.contentHash, synced(key))) {
+            when (SyncDecision.decide(local, remote?.contentHash, remembered.synced(key))) {
                 SyncAction.UPLOAD, SyncAction.CONFLICT -> {
-                    conflict = conflict || (remote != null && synced(key) != remote.contentHash)
+                    conflict = conflict || (remote != null && remembered.synced(key) != remote.contentHash)
                     api.uploadSave(target.romId, requireAdapter().saveFileName(target), SaveArchive.write(entries))
                     setSynced(key, local!!)
                 }
@@ -397,7 +402,7 @@ object RomMSaveSync {
                 val bytes = file.readBytes()
                 val local = RomMHash.file(bytes)
                 val key = stateKey(target, slot)
-                when (SyncDecision.decide(local, remote[slot]?.contentHash, synced(key))) {
+                when (SyncDecision.decide(local, remote[slot]?.contentHash, remembered.synced(key))) {
                     SyncAction.UPLOAD, SyncAction.CONFLICT -> {
                         api.uploadState(target.romId, file.name, bytes)
                         setSynced(key, local)
@@ -412,43 +417,13 @@ object RomMSaveSync {
         if (conflict) toast(R.string.romm_save_conflict_kept_both)
     }
 
-    private fun savesKey(target: SaveTarget) = "${target.romId}|saves"
-
-    private fun stateKey(target: SaveTarget, slot: Int) = "${target.romId}|state|${target.key}|$slot"
-
-    private fun stateFilePath() = File(RomMManager.rommDirectory(), "sync-state.json")
-
-    private fun readState(): SyncStateFile = synchronized(lock) {
-        runCatching { json.decodeFromString(SyncStateFile.serializer(), stateFilePath().readText()) }
-            .getOrDefault(SyncStateFile())
-    }
-
-    private fun updateState(change: (SyncStateFile) -> SyncStateFile) = synchronized(lock) {
-        val updated = change(readState())
-        writeAtomically(stateFilePath(), json.encodeToString(SyncStateFile.serializer(), updated).toByteArray())
-    }
-
-    private fun synced(key: String): String? = readState().synced[key]
-
-    private fun declined(key: String): String? = readState().declined[key]
-
-    private fun setSynced(key: String, hash: String) = updateState { it.copy(synced = it.synced + (key to hash)) }
+    private fun setSynced(key: String, hash: String) = remembered.update { it.copy(synced = it.synced + (key to hash)) }
 
     private fun markPending(target: SaveTarget) =
-        updateState { state -> state.copy(pending = state.pending.filter { it.key != target.key } + target) }
+        remembered.update { state -> state.copy(pending = state.pending.filter { it.key != target.key } + target) }
 
     private fun clearPending(target: SaveTarget) =
-        updateState { state -> state.copy(pending = state.pending.filter { it.key != target.key }) }
-
-    private fun writeAtomically(file: File, bytes: ByteArray) {
-        file.parentFile?.mkdirs()
-        val partial = File(file.parentFile, ".${file.name}.romm-partial")
-        partial.writeBytes(bytes)
-        if (!partial.renameTo(file)) {
-            partial.delete()
-            throw java.io.IOException("Could not replace ${file.path}")
-        }
-    }
+        remembered.update { state -> state.copy(pending = state.pending.filter { it.key != target.key }) }
 
     private fun report(what: String, error: Throwable) {
         Log.e(TAG, "$what of saves failed: ${error.message}")

@@ -38,4 +38,17 @@ class BootGateTest {
         assertTrue(gate.write { count++ })
         assertEquals(1, count)
     }
+
+    @Test
+    fun startingAGameClosesTheGatesOfItsMenuPicks() {
+        val gates = MenuGates()
+        val picked = gates.open("game")
+        val other = gates.open("other")
+        gates.close("game")
+
+        assertFalse(picked.write {})
+        assertTrue(other.write {})
+        // The next pick, after the game was played, gets a gate of its own.
+        assertTrue(gates.open("game").write {})
+    }
 }

@@ -4,9 +4,13 @@ package io.github.theprismsystem.romm.sync
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import io.github.theprismsystem.romm.PARTIAL_SUFFIX
+import io.github.theprismsystem.romm.hiddenSibling
+import io.github.theprismsystem.romm.moveTo
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.time.OffsetDateTime
 import java.util.zip.ZipEntry
@@ -62,6 +66,8 @@ object SaveArchive {
                 entries.add(ArchiveEntry(entry.name, data))
             }
         }
+        // Anything else, such as a sign-in page, reads as an archive without entries.
+        require(entries.isNotEmpty()) { "Not a save archive" }
         return entries
     }
 }
@@ -95,6 +101,18 @@ data class RemoteAsset(
     @SerialName("file_size_bytes") val sizeBytes: Long? = null,
 )
 
+/**
+ * The names a game's saves may carry on RomM: [own] ones, and those of the [others], the different
+ * versions of the game under the same RomM ROM.
+ */
+data class GameNames(val own: Set<String>, val others: Set<String>) {
+    /** Whether the name is another version's; a name that matches neither may be an older one of ours. */
+    fun belongsToAnother(fileName: String): Boolean {
+        fun longest(names: Set<String>) = names.filter { fileName.startsWith(it) }.maxOfOrNull { it.length } ?: 0
+        return longest(others) > longest(own)
+    }
+}
+
 object RemoteSelection {
     /** RomM's emulator tag for this app's saves and states; the host sets it through its SaveAdapter. */
     @Volatile var emulator: String = "dolphin"
@@ -109,10 +127,8 @@ object RemoteSelection {
 
     private fun isOurs(asset: RemoteAsset) = asset.emulator.equals(emulator, ignoreCase = true)
 
-    fun newestSave(saves: List<RemoteAsset>): RemoteAsset? = savesNewestFirst(saves).firstOrNull()
-
-    fun savesNewestFirst(saves: List<RemoteAsset>): List<RemoteAsset> =
-        saves.filter(::isOurs).sortedWith(newestFirst())
+    fun savesNewestFirst(saves: List<RemoteAsset>, names: GameNames? = null): List<RemoteAsset> =
+        saves.filter { isOurs(it) && names?.belongsToAnother(it.fileName) != true }.sortedWith(newestFirst())
 
     fun statesInSlot(states: List<RemoteAsset>, gameId: String, slot: Int): List<RemoteAsset> =
         states.filter { isOurs(it) && it.fileName.startsWith(gameId) && slotOf(it) == slot }
@@ -246,12 +262,19 @@ object SavePicker {
 
 /** Reads and replaces a game's save files on the device; which files those are is the host's call. */
 object SaveSets {
+    private const val OLD_SUFFIX = ".romm-old"
+
     fun readEntries(members: List<SaveMember>): List<ArchiveEntry> =
         members.map { ArchiveEntry(it.name, it.file.readBytes()) }
 
+    /** The set without what a restore that was killed midway left beside it. */
+    fun withoutLeftovers(members: List<SaveMember>): List<SaveMember> =
+        members.filterNot { it.name.endsWith(PARTIAL_SUFFIX) || it.name.endsWith(OLD_SUFFIX) }
+
     /**
-     * Replaces the game's current files with the archive's. Refuses (and changes nothing) if any
-     * member isn't one this game's set may contain.
+     * Replaces the game's current files with the archive's. Refuses (and changes nothing) if the
+     * archive is empty or any member isn't one this game's set may contain; throws, with the current
+     * files back in place, if the new ones can't be written.
      */
     fun apply(
         root: File,
@@ -259,18 +282,32 @@ object SaveSets {
         incoming: List<ArchiveEntry>,
         allowed: (String) -> Boolean,
     ): Boolean {
-        if (incoming.any { !allowed(it.name) }) return false
-        for (member in current) member.file.delete()
-        for (entry in incoming) {
-            val target = File(root, entry.name)
-            target.parentFile?.mkdirs()
-            val partial = File(target.parentFile, ".${target.name}.romm-partial")
-            partial.writeBytes(entry.data)
-            if (!partial.renameTo(target)) {
-                partial.delete()
-                return false
+        if (incoming.isEmpty() || incoming.any { !allowed(it.name) }) return false
+        val undo = ArrayDeque<() -> Unit>()
+        try {
+            // Everything is written before the current files move, so a full device changes nothing.
+            val targets = incoming.map { entry ->
+                File(root, entry.name).also { target ->
+                    target.parentFile?.mkdirs()
+                    val partial = target.hiddenSibling(PARTIAL_SUFFIX)
+                    undo.addFirst { partial.delete() }
+                    partial.writeBytes(entry.data)
+                }
             }
+            for (member in current) {
+                val old = member.file.hiddenSibling(OLD_SUFFIX)
+                member.file.moveTo(old)
+                undo.addFirst { old.renameTo(member.file) }
+            }
+            for (target in targets) {
+                target.hiddenSibling(PARTIAL_SUFFIX).moveTo(target)
+                undo.addFirst { target.delete() }
+            }
+        } catch (e: IOException) {
+            undo.forEach { it() }
+            throw e
         }
+        for (member in current) member.file.hiddenSibling(OLD_SUFFIX).delete()
         return true
     }
 
