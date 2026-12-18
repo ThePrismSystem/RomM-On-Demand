@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,6 +145,12 @@ object RomMManager {
         return links[key]
     }
 
+    /** The links of the other versions of a game under the same RomM ROM, by their keys. */
+    fun otherVersions(romId: Long, key: String): Map<String, RomMGameLink> {
+        ensureLibraryLoaded()
+        return links.filter { (other, link) -> link.romId == romId && other != key }
+    }
+
     /** The RomM ROM id for a game: its own file's ROM, else the ROM its key is linked to. */
     fun romIdFor(path: String, key: String?): Long? =
         fileForPath(path)?.romId ?: key?.let { linkForKey(it)?.romId }
@@ -160,7 +167,8 @@ object RomMManager {
         if (files.isEmpty() || newLinks == links) return
         links = newLinks
         runCatching {
-            File(rommDirectory(), "game-links.json").writeText(json.encodeToString(linksSerializer, newLinks))
+            File(rommDirectory(), "game-links.json")
+                .writeAtomically(json.encodeToString(linksSerializer, newLinks).toByteArray())
         }
     }
 
@@ -195,13 +203,14 @@ object RomMManager {
      */
     private suspend fun connectLocked(synchronize: Boolean, freshSignIn: Boolean = false): Boolean = engineLock.withLock {
         if (connected && !synchronize) return@withLock true
-        val credentials = prefs.credentials
-        if (credentials == null || !engineReady) {
+        val stored = prefs.credentials
+        if (stored == null || !engineReady) {
             _status.value = RomMStatus.NotConfigured
             return@withLock false
         }
 
         _status.value = RomMStatus.SigningIn
+        val credentials = overHttpsIfPossible(stored)
         if (connected) {
             RomMNative.disconnect()
             connected = false
@@ -244,9 +253,24 @@ object RomMManager {
         true
     }
 
-    /** Connects if needed; used right before booting a RomM game. */
+    /**
+     * The credentials with an https:// address when the server offers HTTPS. The engine switches to
+     * HTTPS by itself, but covers and save sync use the stored address, password included.
+     */
+    private fun overHttpsIfPossible(credentials: RomMCredentials): RomMCredentials {
+        if (!credentials.server.startsWith("http://")) return credentials
+        val step = RomMServer.nextStep(credentials.server, probe(credentials.server))
+        if (step !is RomMServer.Step.SignIn) return credentials
+        return credentials.copy(server = step.url, allowHttp = false).also { prefs.credentials = it }
+    }
+
+    /**
+     * Connects if needed; used right before booting a RomM game. A library refresh holds the engine's
+     * lock for as long as it takes, and a connected engine streams meanwhile, so don't wait for it.
+     */
     suspend fun ensureConnected(): Boolean {
         engineStarted.await()
+        if (connected) return true
         return connect()
     }
 
@@ -282,9 +306,10 @@ object RomMManager {
 
     /**
      * Gives the engine the cache settings; false while a game is reading from RomM. Settings it
-     * can't apply leave it disconnected, so it connects again with them.
+     * can't apply leave it disconnected, so it connects again with them; a newer change to the
+     * settings must not cancel that halfway.
      */
-    private suspend fun applyCacheSettings(): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun applyCacheSettings(): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         val result = engineLock.withLock {
             if (!connected) return@withLock RomMNative.OK // connecting applies them
             applyEngineSettings().also {
@@ -349,7 +374,7 @@ object RomMManager {
             .onFailure { Log.e(TAG, "Unreadable catalog listing: ${it.message}") }
             .getOrNull() ?: return
         setFiles(parsed)
-        runCatching { File(rommDirectory(), "catalog.json").writeText(RomMCatalog.encode(parsed)) }
+        runCatching { File(rommDirectory(), "catalog.json").writeAtomically(RomMCatalog.encode(parsed).toByteArray()) }
         pushKnownSizes()
     }
 

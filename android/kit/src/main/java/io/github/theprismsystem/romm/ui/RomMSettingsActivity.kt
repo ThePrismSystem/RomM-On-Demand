@@ -141,7 +141,7 @@ class RomMSettingsActivity : AppCompatActivity() {
         runBusy {
             val probe = withContext(Dispatchers.IO) { RomMManager.probe(RomMServer.probeTarget(address)) }
             when (val step = RomMServer.nextStep(address, probe)) {
-                is RomMServer.Step.SignIn -> signInTo(step.url, step.allowHttp)
+                is RomMServer.Step.SignIn -> signInTo(step.url, allowHttp = false)
                 is RomMServer.Step.AskHttp -> askHttp(step.url)
                 RomMServer.Step.CertificateFailure -> showMessage(R.string.romm_server_certificate)
                 RomMServer.Step.Unreachable -> showMessage(R.string.romm_server_unreachable)
