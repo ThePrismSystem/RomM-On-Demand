@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 
 import report
 import rmtr
@@ -118,6 +119,40 @@ class SimulatorTest(unittest.TestCase):
         t = trace(window(), read(1, 60), read(1.1, 61))
         self.assertGreater(waits(t, settings(workers=1))[0], 0)
         self.assertEqual(waits(t, settings(workers=1, learned=t)), [0, 0])
+
+    def test_a_learned_order_also_works_for_a_file_that_fits_nowhere(self):
+        t = trace(window(), read(0, 5), read(3, 60), read(6, 61))
+        s = settings(ram=40 * MIB, window=2, workers=1)
+        self.assertGreater(waits(t, s)[1], 0)
+        self.assertEqual(waits(t, replace(s, learned=t))[1:], [0, 0])
+
+    def test_downloads_can_make_way_for_the_game(self):
+        # The download of blocks 0 to 7 has the connection to itself until 0.2 s.
+        t = trace(window(), read(.2, 50))
+        self.assertEqual(waits(t, settings(workers=1)), [.3])
+        self.assertEqual(waits(t, settings(workers=1, yields=True)), [.2])
+
+    def test_a_download_the_game_waits_for_goes_on(self):
+        t = trace(window(), read(.2, 2))
+        self.assertEqual(waits(t, settings(workers=1, yields=True)), [.2])
+
+    def test_a_large_read_can_use_several_requests(self):
+        # Over a connection that isn't the limit, the wait for the first byte counts once.
+        t = trace(read(0, 0, 4 * MIB))
+        self.assertEqual(waits(t, settings(run=MIB)), [.8])
+        self.assertEqual(waits(t, settings(run=MIB, parallel=4)), [.5])
+
+    def test_read_ahead_can_start_small_after_a_jump(self):
+        s = settings(ram=40 * MIB, window=8, workers=1, ramp=2)
+        # 2 blocks from the start of the file, the block at 50 and 2 after it.
+        self.assertEqual(simulate(trace(window(), read(5, 50), read(9, 50)), s).megabytes, 5 * MIB / 1e6)
+        # Reading on doubles it: 51 and 52 after the first read, then up to 55.
+        self.assertEqual(simulate(trace(window(), read(5, 50), read(9, 51), read(15, 51)), s).megabytes, 8 * MIB / 1e6)
+
+    def test_other_transfers_delay_the_first_byte(self):
+        t = trace(read(0, 3, 4 * MIB), read(.15, 50, thread=1))
+        alone, loaded = (simulate(t, settings(first_byte_load=x)).waits for x in (0, .05))
+        self.assertGreater(sum(loaded), sum(alone))
 
     def test_smaller_blocks_arrive_sooner(self):
         self.assertEqual(waits(trace(read(0, 3)), settings(block=MIB // 4)), [.125])
