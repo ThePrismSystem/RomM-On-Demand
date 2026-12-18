@@ -73,6 +73,7 @@ TEST_F(DiskCacheTest, SurvivesARestart) {
         cache->write(7, 0, bytes("abcd"), false);
     }
     auto cache = open();
+    cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_EQ(text(cache->read(7, 0)), "abcd");
     EXPECT_EQ(cache->etag(7), std::optional<std::string>("\"x\""));
@@ -111,6 +112,7 @@ TEST_F(DiskCacheTest, RestartKeepsTheSizeLimit) {
         cache->write(7, 2, bytes("ij"), false);
     }
     auto cache = open(8);
+    cache->flush();
     EXPECT_LE(cache->total_bytes(), 8u);
     std::uint64_t on_disk = 0;
     for (auto& e : fs::recursive_directory_iterator(dir / DiskCache::folder))
@@ -129,6 +131,7 @@ TEST_F(DiskCacheTest, IgnoresHalfWrittenBlocks) {
     std::ofstream(entry / "1.blk.tmp") << "efgh";
     std::ofstream(entry / "2.blk") << "i";
     auto cache = open();
+    cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_FALSE(cache->contains(7, 1));
     EXPECT_FALSE(cache->contains(7, 2));
@@ -237,4 +240,43 @@ TEST_F(DiskCacheTest, KeepsDataWhenOnlyTheCatalogRowWasTouched) {
     replaced["last_modified"] = "2026-03-01T00:00:00";
     cache->attach(replaced);
     EXPECT_FALSE(cache->contains(7, 0));
+}
+// Opening a cache over stored blocks doesn't wait for them to be indexed; a read does.
+TEST_F(DiskCacheTest, OpensWithoutWaitingForTheIndex) {
+    {
+        auto cache = open();
+        cache->write(7, 0, bytes("abcd"), false);
+    }
+    std::promise<void> opened;
+    auto ready = opened.get_future().share();
+    std::atomic_bool indexed_before_open{false};
+    DiskCache cache(dir, 1024, 4, {}, 1ULL << 30, 64u << 20, [&] {
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            indexed_before_open = true;
+    });
+    opened.set_value();
+    cache.attach(file);
+    EXPECT_EQ(text(cache.read(7, 0)), "abcd");
+    EXPECT_FALSE(indexed_before_open);
+}
+// A file attached while the index loads still loses the blocks of its older version.
+TEST_F(DiskCacheTest, DropsTheOlderVersionOfAFileAttachedWhileIndexing) {
+    {
+        auto cache = open();
+        cache->write(7, 0, bytes("abcd"), false);
+    }
+    auto old = entries();
+    ASSERT_EQ(old.size(), 1u);
+    std::promise<void> attached;
+    auto ready = attached.get_future().share();
+    DiskCache cache(dir, 1024, 4, {}, 1ULL << 30, 64u << 20,
+                    [&] { ready.wait_for(std::chrono::seconds(2)); });
+    auto changed = file;
+    changed["updated_at"] = "2026-02-01T00:00:00";
+    cache.attach(changed);
+    attached.set_value();
+    cache.flush();
+    EXPECT_FALSE(cache.read(7, 0).has_value());
+    EXPECT_FALSE(fs::exists(old[0]));
+    EXPECT_EQ(cache.total_bytes(), 0u);
 }

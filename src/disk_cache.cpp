@@ -64,9 +64,11 @@ bool parse_block(const fs::path& path, std::uint64_t& block) {
 }
 } // namespace
 DiskCache::DiskCache(fs::path directory, std::uint64_t max, std::size_t block, FreeSpace free_space,
-                     std::uint64_t reserve, std::size_t max_pending)
+                     std::uint64_t reserve, std::size_t max_pending,
+                     std::function<void()> before_index)
     : max_bytes(max), root_(std::move(directory) / folder), block_size_(block),
-      free_space_(std::move(free_space)), reserve_(reserve), max_pending_(max_pending) {
+      free_space_(std::move(free_space)), before_index_(std::move(before_index)), reserve_(reserve),
+      max_pending_(max_pending) {
     if (!block)
         throw std::invalid_argument("Invalid storage cache block size");
     if (!free_space_)
@@ -83,9 +85,10 @@ DiskCache::DiskCache(fs::path directory, std::uint64_t max, std::size_t block, F
         usable_ = fs::exists(probe, ec);
         fs::remove(probe, ec);
     }
-    if (!usable_)
+    if (!usable_) {
+        indexed_ = true;
         return;
-    load();
+    }
     writer_ = std::thread([this] { run(); });
 }
 DiskCache::~DiskCache() {
@@ -109,7 +112,9 @@ std::uint64_t DiskCache::expected_size(std::uint64_t file_size, std::uint64_t bl
         return 0;
     return start >= file_size ? 0 : std::min<std::uint64_t>(block_size_, file_size - start);
 }
-void DiskCache::load() {
+void DiskCache::index() {
+    if (before_index_)
+        before_index_();
     struct Found {
         Key key;
         std::string dir;
@@ -117,17 +122,23 @@ void DiskCache::load() {
         fs::file_time_type time;
     };
     std::vector<Found> found;
+    std::map<std::uint64_t, std::string> stored;
     std::error_code ec;
+    // The scan runs without the lock; nothing else touches the folder until `indexed_` is set.
     for (auto& d : fs::directory_iterator(root_, ec)) {
+        if (closed_)
+            return;
         auto name = d.path().filename().string();
         std::uint64_t id = 0, size = 0, block = 0;
         if (!d.is_directory(ec) || !parse_name(name, id, size, block) || block != block_size_ ||
-            stored_.count(id)) {
+            stored.count(id)) {
             fs::remove_all(d.path(), ec);
             continue;
         }
-        stored_[id] = name;
+        stored[id] = name;
         for (auto& f : fs::directory_iterator(d.path(), ec)) {
+            if (closed_)
+                return;
             if (f.path().filename() == "etag")
                 continue;
             std::uint64_t b = 0;
@@ -142,13 +153,36 @@ void DiskCache::load() {
     }
     std::sort(found.begin(), found.end(),
               [](const Found& a, const Found& b) { return a.time < b.time; });
-    for (auto& f : found) {
-        lru_.push_back(f.key);
-        entries_[f.key] = {f.dir, f.size, std::prev(lru_.end())};
-        total_ += f.size;
+    std::vector<fs::path> victims, stale_dirs;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stored_ = std::move(stored);
+        for (auto& f : found) {
+            lru_.push_back(f.key);
+            entries_[f.key] = {f.dir, f.size, std::prev(lru_.end())};
+            total_ += f.size;
+        }
+        // Files attached during the scan: their older stored versions go, as `attach` does.
+        for (auto& a : attached_) {
+            auto s = stored_.find(a.first);
+            if (s != stored_.end() && s->second != a.second.dir)
+                if (auto stale = forget_locked(a.first))
+                    stale_dirs.push_back(*stale);
+        }
+        victims = evict_locked();
     }
-    for (auto& p : evict_locked())
+    for (auto& d : stale_dirs)
+        fs::remove_all(d, ec);
+    for (auto& p : victims)
         fs::remove(p, ec);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        indexed_ = true;
+    }
+    cv_.notify_all();
+}
+void DiskCache::wait_indexed(std::unique_lock<std::mutex>& lock) {
+    cv_.wait(lock, [&] { return indexed_ || closed_; });
 }
 std::vector<fs::path> DiskCache::evict_locked() {
     std::vector<fs::path> victims;
@@ -208,7 +242,8 @@ std::optional<DiskCache::Bytes> DiskCache::read(std::uint64_t id, std::uint64_t 
     fs::path path;
     std::uint64_t size = 0;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_indexed(lock);
         auto a = attached_.find(id);
         auto e = entries_.find({id, block});
         if (a == attached_.end() || e == entries_.end() || e->second.dir != a->second.dir)
@@ -261,6 +296,7 @@ void DiskCache::write(std::uint64_t id, std::uint64_t block, Bytes data, bool wa
     cv_.notify_all();
 }
 void DiskCache::run() {
+    index();
     for (;;) {
         Job job;
         {
@@ -344,6 +380,10 @@ std::optional<std::string> DiskCache::etag(std::uint64_t id) {
     return tag;
 }
 void DiskCache::set_etag(std::uint64_t id, const std::string& tag) {
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_indexed(lock);
+    }
     auto old = etag(id);
     if (old == tag)
         return;
@@ -370,7 +410,8 @@ void DiskCache::set_etag(std::uint64_t id, const std::string& tag) {
 void DiskCache::remove(std::uint64_t id) {
     std::optional<fs::path> dir;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_indexed(lock);
         dir = forget_locked(id);
     }
     if (dir) {
@@ -382,7 +423,8 @@ void DiskCache::clear() {
     if (!usable_)
         return;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_indexed(lock);
         for (auto& e : epochs_)
             ++e.second;
         for (auto& a : attached_)
@@ -402,7 +444,7 @@ void DiskCache::clear() {
 }
 void DiskCache::flush() {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait(lock, [&] { return queue_.empty() && !pending_; });
+    cv_.wait(lock, [&] { return (indexed_ || closed_) && queue_.empty() && !pending_; });
 }
 std::uint64_t DiskCache::file_bytes(std::uint64_t id) {
     std::lock_guard<std::mutex> lock(mutex_);
