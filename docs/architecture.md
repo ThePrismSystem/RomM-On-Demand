@@ -10,6 +10,7 @@ on-demand access to ROMs hosted on a RomM server.
 - Settings and encrypted credential storage.
 - Concurrent request scheduling.
 - Bounded RAM block cache.
+- Optional storage cache, kept between runs.
 - Progressive downloading and read-ahead.
 - Random-access file handles.
 - C-compatible public API.

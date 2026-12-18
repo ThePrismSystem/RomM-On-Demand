@@ -48,6 +48,9 @@ Settings default_settings() {
 
 namespace {
 
+// Each is a thread or a connection; more than the HTTP client's 32 connections only wait.
+constexpr double maximum_requests = 256;
+
 bool finite_number(const Settings& value) {
     return value.is_number() && std::isfinite(value.get<double>());
 }
@@ -130,7 +133,13 @@ Settings normalize_settings(const Settings& values) {
     if (cache.at("max_size_mib").get<double>() < cache.at("block_size_mib").get<double>())
         throw std::invalid_argument("Invalid cache capacity");
 
-    block_size_bytes(result);
+    // Version 1.2.0 and older only read whole numbers of mebibytes, written without a fraction.
+    if (block_size_bytes(result) % 1048576 == 0)
+        result["cache"]["block_size_mib"] = block_size_bytes(result) / 1048576;
+
+    for (const auto* key : {"background_workers", "foreground_slots"})
+        if (cache.at(key).get<double>() > maximum_requests)
+            throw std::invalid_argument("Too many parallel requests: " + std::string(key));
 
     const auto& disk = cache.at("disk");
 
@@ -163,7 +172,7 @@ Settings SettingsStore::load() const {
     recover_file_replacement(path_);
 
     if (!std::filesystem::exists(path_))
-        return default_settings();
+        return normalize_settings(default_settings());
 
     std::ifstream stream(path_, std::ios::binary);
 
@@ -176,7 +185,12 @@ Settings SettingsStore::load() const {
 Settings SettingsStore::save(const Settings& values) const {
     const auto normalized = normalize_settings(values);
 
-    atomic_write(path_, normalized.dump(4) + "\n", false);
+    // Version 1.2.0 and older refuse settings they don't know, so write these only when used.
+    auto saved = normalized;
+    if (saved["cache"]["disk"]["path"] == "")
+        saved["cache"].erase("disk");
+
+    atomic_write(path_, saved.dump(4) + "\n", false);
 
     return normalized;
 }

@@ -96,6 +96,24 @@ TEST(SettingsValidation, RejectsBlockSizeOffA64KiBStep) {
     EXPECT_THROW(normalize_settings({{"cache", {{"block_size_mib", 0.3}}}}), std::invalid_argument);
 }
 
+TEST(SettingsValidation, WritesWholeBlockSizesWithoutAFraction) {
+    const auto dump = [](double size) {
+        return normalize_settings({{"cache", {{"block_size_mib", size}}}})["cache"]["block_size_mib"]
+            .dump();
+    };
+    EXPECT_EQ(dump(1.0), "1");
+    EXPECT_EQ(dump(2.0), "2");
+    EXPECT_EQ(dump(0.25), "0.25");
+    EXPECT_EQ(dump(1.5), "1.5");
+}
+
+TEST(SettingsValidation, LimitsParallelRequests) {
+    for (const auto* key : {"background_workers", "foreground_slots"}) {
+        EXPECT_NO_THROW(normalize_settings({{"cache", {{key, 256}}}}));
+        EXPECT_THROW(normalize_settings({{"cache", {{key, 257}}}}), std::invalid_argument);
+    }
+}
+
 TEST(SettingsValidation, RejectsBooleanInteger) {
     EXPECT_THROW(normalize_settings({{"catalog", {{"page_size", true}}}}), std::invalid_argument);
 }

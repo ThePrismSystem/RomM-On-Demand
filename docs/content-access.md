@@ -48,7 +48,8 @@ The public ABI remains version 1.
 ## Caching and streaming
 
 All supported content types share the same HTTP transport, random-access
-streaming, RAM block cache, request scheduler and progressive downloader.
+streaming, RAM and storage block caches, request scheduler and progressive
+downloader.
 
 Small files can be cached in their entirety. Larger files use the
 existing cache capacity and progressive read-ahead policies.
