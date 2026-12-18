@@ -138,6 +138,19 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
+// The server's firmware, or none when it can't list it, so that the games still sync.
+static Json list_firmware(const RomMApi& api) {
+    try {
+        return api.get_firmware();
+    } catch (const HttpCancelled&) {
+        throw;
+    } catch (const AuthenticationError&) {
+        throw;
+    } catch (const HttpError&) {
+        return Json::array();
+    }
+}
+
 static Json discover_firmware(const RomMApi& api,
                               const std::optional<std::vector<std::uint64_t>>& platform_ids) {
     auto result = Json::array();
@@ -145,7 +158,7 @@ static Json discover_firmware(const RomMApi& api,
     if (platform_ids && platform_ids->empty())
         return result;
 
-    const auto firmware = api.get_firmware();
+    const auto firmware = list_firmware(api);
 
     if (firmware.empty())
         return result;
@@ -167,36 +180,41 @@ static Json discover_firmware(const RomMApi& api,
         platform_folders.emplace(id, folder);
     }
 
+    // Firmware is an extra: an entry that cannot be placed is left out, not the whole library.
     for (const auto& file : firmware) {
-        if (flag(file, "missing_from_fs"))
+        try {
+            if (flag(file, "missing_from_fs"))
+                continue;
+
+            const auto remote_id = number(file.at("id")).get<std::uint64_t>();
+            const auto platform_id =
+                number(file.at("platform_id")).get<std::uint64_t>();
+
+            if (platform_ids && std::find(platform_ids->begin(), platform_ids->end(), platform_id) ==
+                                    platform_ids->end())
+                continue;
+
+            const auto& folder = platform_folders.at(platform_id);
+            const auto filename = file.at("file_name").get<std::string>();
+            const auto full_path = file.at("full_path").get<std::string>();
+
+            result.push_back({
+                {"file_id", firmware_file_id(remote_id)},
+                {"platform_id", platform_id},
+                {"platform_slug", folder},
+                {"filename", filename},
+                {"file_path", optional(file, "file_path")},
+                {"full_path", full_path},
+                {"virtual_path", firmware_path(folder, filename, full_path)},
+                {"size_bytes", number(file.at("file_size_bytes"))},
+                {"updated_at", optional(file, "updated_at")},
+                {"md5_hash", optional(file, "md5_hash")},
+                {"sha1_hash", optional(file, "sha1_hash")},
+                {"crc_hash", optional(file, "crc_hash")}
+            });
+        } catch (const std::exception&) {
             continue;
-
-        const auto remote_id = number(file.at("id")).get<std::uint64_t>();
-        const auto platform_id =
-            number(file.at("platform_id")).get<std::uint64_t>();
-
-        if (platform_ids && std::find(platform_ids->begin(), platform_ids->end(), platform_id) ==
-                                platform_ids->end())
-            continue;
-
-        const auto& folder = platform_folders.at(platform_id);
-        const auto filename = file.at("file_name").get<std::string>();
-        const auto full_path = file.at("full_path").get<std::string>();
-
-        result.push_back({
-            {"file_id", firmware_file_id(remote_id)},
-            {"platform_id", platform_id},
-            {"platform_slug", folder},
-            {"filename", filename},
-            {"file_path", optional(file, "file_path")},
-            {"full_path", full_path},
-            {"virtual_path", firmware_path(folder, filename, full_path)},
-            {"size_bytes", number(file.at("file_size_bytes"))},
-            {"updated_at", optional(file, "updated_at")},
-            {"md5_hash", optional(file, "md5_hash")},
-            {"sha1_hash", optional(file, "sha1_hash")},
-            {"crc_hash", optional(file, "crc_hash")}
-        });
+        }
     }
 
     return result;

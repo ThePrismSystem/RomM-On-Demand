@@ -153,3 +153,43 @@ TEST_F(CatalogSyncTest, StoresFirmwareOnlyForTheSelectedPlatforms) {
 
     EXPECT_TRUE(catalog.lookup("/.firmware/psx/scph.bin").has_value());
 }
+
+TEST_F(CatalogSyncTest, SkipsFirmwareItCannotPlaceAndKeepsTheRest) {
+    for (const std::string bad : {
+             R"({"id":3,"platform_id":7,"file_name":"a.bin","full_path":"bios//gc/a.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":7,"file_name":"a.bin","full_path":"bios/gc/b.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":99,"file_name":"a.bin","full_path":"bios/x/a.bin",
+                 "file_size_bytes":4})",
+             R"({"id":3,"platform_id":7})"}) {
+        SCOPED_TRACE(bad);
+        const auto api = server_with_firmware(list_of(bad, GAMECUBE_FIRMWARE));
+        Catalog catalog(directory / "catalog.db");
+        catalog.initialize();
+
+        ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api));
+
+        EXPECT_EQ(catalog.stats().at("files"), 1);
+        EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+    }
+}
+
+TEST_F(CatalogSyncTest, SyncsTheGamesWhenTheServerCannotListFirmware) {
+    const auto api = server_with_firmware("{}", 500);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api));
+
+    EXPECT_EQ(catalog.stats().at("files"), 1);
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 0);
+}
+
+TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {
+    const auto api = server_with_firmware("{}", 401);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    EXPECT_THROW(romm::synchronize_catalog(catalog, api), romm::AuthenticationError);
+}
