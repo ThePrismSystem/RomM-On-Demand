@@ -127,6 +127,26 @@ TEST(RomMApi, IteratesCatalogPages) {
     EXPECT_EQ(requests, 2u);
 }
 
+TEST(RomMApi, FiltersCatalogPagesByPlatform) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    EXPECT_NE(url.find("&platform_ids=4&platform_ids=9"), std::string::npos) << url;
+                    return response(R"({"items":[],"total":0})");
+                });
+
+    api.for_each_rom([](const auto&) {}, 100, {4, 9});
+}
+
+TEST(RomMApi, RequestsEveryPlatformWithoutAFilter) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    EXPECT_EQ(url.find("platform_ids"), std::string::npos) << url;
+                    return response(R"({"items":[],"total":0})");
+                });
+
+    api.for_each_rom([](const auto&) {});
+}
+
 TEST(RomMApi, RejectsIncompleteCatalog) {
     RomMApi api("https://example.invalid", "test", "password",
                 [](const auto&, const auto&, const auto&) {

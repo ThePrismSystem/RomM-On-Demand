@@ -20,6 +20,8 @@ struct romm_engine {
     std::atomic_bool disconnecting{false};
     std::filesystem::path catalog_path;
     std::filesystem::path staged_path;
+    // Folder names visible in the staged catalog; guarded like staged_path.
+    Catalog::Platforms staged_platforms;
     std::unique_ptr<RomMApi> api;
     std::unique_ptr<RequestScheduler> scheduler;
     std::unique_ptr<BlockCache> cache;
@@ -38,6 +40,20 @@ struct romm_engine {
     }
 };
 namespace {
+struct PlatformFilter {
+    PlatformIds ids;
+    Catalog::Platforms visible; // std::nullopt: every folder
+};
+// Resolves the configured platforms against the server's platform list: the platforms to download,
+// and the folder names to show, so that "ngc" also matches a GameCube library stored under "gc".
+PlatformFilter platform_filter(const Catalog::Platforms& wanted, const Settings& platforms) {
+    if (!wanted)
+        return {};
+    auto selection = select_platforms(platforms, *wanted);
+    auto visible = *wanted;
+    visible.insert(selection.folders.begin(), selection.folders.end());
+    return {std::move(selection.ids), std::move(visible)};
+}
 struct StateError {};
 struct ProtocolError {};
 template <class F> romm_result_t protect(F f) noexcept {
@@ -320,10 +336,9 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
                                                                   e->session_profile->password,
                                                                   RomMApi::Transport{},
                                                                   e->session_profile->allow_http)
-                                      : e->connection.connect();
+                                      : e->connection.open();
         ROMM_CONNECT_STAGE("Authenticate");
-        if (e->session_profile)
-            api->authenticate();
+        const auto platforms = api->authenticate();
         ROMM_CONNECT_STAGE("Prepare state directory");
         std::filesystem::create_directories(e->root);
         ROMM_CONNECT_STAGE("Calculate catalog identity");
@@ -334,9 +349,12 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         Catalog catalog(e->catalog_path);
         ROMM_CONNECT_STAGE("Initialize SQLite schema");
         catalog.initialize();
+        ROMM_CONNECT_STAGE("Resolve platforms");
+        auto filter = platform_filter(e->platforms, platforms);
         ROMM_CONNECT_STAGE("Synchronize catalog");
-        if (synchronize || !catalog.get_info("last_sync"))
-            synchronize_catalog(catalog, *api, e->settings["catalog"]["page_size"].get<uint64_t>());
+        if (synchronize || !catalog.get_info("last_sync") || !holds_platforms(catalog, filter.ids))
+            synchronize_catalog(catalog, *api, e->settings["catalog"]["page_size"].get<uint64_t>(),
+                                filter.ids, platforms);
         ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
@@ -359,7 +377,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
             a["maximum_blocks"].get<size_t>(), a["maximum_cache_fraction"].get<double>());
         ROMM_CONNECT_STAGE("Construct virtual library");
         auto library = std::make_unique<VirtualLibrary>(catalog, *cache, *downloader,
-                                                        s["progressive"], e->platforms);
+                                                        s["progressive"], filter.visible);
         ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
         e->scheduler = std::move(scheduler);
@@ -439,8 +457,12 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             try {
                 Catalog staged(e->staged_path / "catalog.db");
                 staged.initialize();
+                const auto platforms = e->api->get_platforms();
+                auto filter = platform_filter(e->platforms, platforms);
                 synchronize_catalog(staged, *e->api,
-                                    e->settings["catalog"]["page_size"].get<uint64_t>());
+                                    e->settings["catalog"]["page_size"].get<uint64_t>(),
+                                    filter.ids, platforms);
+                e->staged_platforms = std::move(filter.visible);
             } catch (...) {
                 std::error_code ec;
                 std::filesystem::remove_all(e->staged_path, ec);
@@ -458,9 +480,9 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
         std::unique_ptr<VirtualLibrary> candidate;
         {
             Catalog staged(e->staged_path / "catalog.db");
-            candidate =
-                std::make_unique<VirtualLibrary>(staged, *e->cache, *e->downloader,
-                                                 e->settings["cache"]["progressive"], e->platforms);
+            candidate = std::make_unique<VirtualLibrary>(staged, *e->cache, *e->downloader,
+                                                         e->settings["cache"]["progressive"],
+                                                         e->staged_platforms);
         }
         bool same = candidate->list_files() == e->library->list_files();
         if (!same && (!e->library->idle() || !e->downloader->idle()))

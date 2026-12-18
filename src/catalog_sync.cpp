@@ -1,7 +1,7 @@
 #include "catalog_sync.hpp"
 #include "content_id.hpp"
+#include <algorithm>
 #include <map>
-#include <set>
 #ifdef ROMM_CRYPTO_MBEDTLS
 #include <mbedtls/md.h>
 #else
@@ -61,6 +61,23 @@ static std::string path_for(const Json& r, const Json& f) {
         parts.back() != f.at("file_name"))
         throw std::runtime_error("Remote path mismatch");
     return path.substr(4);
+}
+PlatformSelection select_platforms(const Json& platforms, const std::set<std::string>& wanted) {
+    if (!platforms.is_array())
+        throw std::runtime_error("Invalid platform list");
+    PlatformSelection selection;
+    for (const auto& p : platforms) {
+        auto slug = optional(p, "slug");
+        auto folder = optional(p, "fs_slug");
+        bool matches = (slug.is_string() && wanted.count(slug.get<std::string>())) ||
+                       (folder.is_string() && wanted.count(folder.get<std::string>()));
+        if (!matches)
+            continue;
+        selection.ids.push_back(number(p.at("id")).get<std::uint64_t>());
+        if (folder.is_string())
+            selection.folders.insert(folder.get<std::string>());
+    }
+    return selection;
 }
 static bool supported_rom_file(const Json& file) {
     if (flag(file, "missing_from_fs"))
@@ -137,14 +154,20 @@ static Json list_firmware(const RomMApi& api) {
     }
 }
 
-static Json discover_firmware(const RomMApi& api) {
+static Json discover_firmware(const RomMApi& api, const PlatformIds& platform_ids,
+                              Json platforms) {
     auto result = Json::array();
+
+    if (platform_ids && platform_ids->empty())
+        return result;
+
     const auto firmware = list_firmware(api);
 
     if (firmware.empty())
         return result;
 
-    const auto platforms = api.get_platforms();
+    if (platforms.is_null())
+        platforms = api.get_platforms();
 
     if (!platforms.is_array())
         throw std::runtime_error("Invalid firmware platform list");
@@ -173,6 +196,10 @@ static Json discover_firmware(const RomMApi& api) {
             const auto platform_id =
                 number(file.at("platform_id")).get<std::uint64_t>();
 
+            if (platform_ids && std::find(platform_ids->begin(), platform_ids->end(), platform_id) ==
+                                    platform_ids->end())
+                continue;
+
             const auto& folder = platform_folders.at(platform_id);
             const auto filename = file.at("file_name").get<std::string>();
             const auto full_path = file.at("full_path").get<std::string>();
@@ -199,13 +226,33 @@ static Json discover_firmware(const RomMApi& api) {
     return result;
 }
 
-Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size) {
+constexpr const char* every_platform = "all";
+
+bool holds_platforms(const Catalog& catalog, const PlatformIds& platform_ids) {
+    const auto held = catalog.get_info("platforms");
+    if (!held || *held == every_platform)
+        return held.has_value();
+    if (!platform_ids)
+        return false;
+    const auto ids = Json::parse(*held).get<std::set<std::uint64_t>>();
+    return std::all_of(platform_ids->begin(), platform_ids->end(),
+                       [&](std::uint64_t id) { return ids.count(id) != 0; });
+}
+
+Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size,
+                                  const PlatformIds& platform_ids, Json platforms) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
     if (old && *old != identity)
         throw std::runtime_error("Catalog identity mismatch");
     Json roms = Json::array(), files = Json::array();
-    api.for_each_rom(
+    // An empty selection means there is nothing to download.
+    auto for_each_selected_rom = [&](const std::function<void(const Json&)>& callback) {
+        if (!platform_ids || !platform_ids->empty())
+            api.for_each_rom(callback, page_size,
+                             platform_ids.value_or(std::vector<std::uint64_t>{}));
+    };
+    for_each_selected_rom(
         [&](const Json& r) {
             auto id = number(r.at("id"));
             bool available = flag(r, "has_file_on_disk") && !flag(r, "missing_from_fs");
@@ -254,9 +301,8 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                                  {"crc_hash", optional(f, "crc_hash")},
                                  {"chd_sha1_hash", optional(f, "chd_sha1_hash")}});
             }
-        },
-        page_size);
-    const auto firmware = discover_firmware(api);
+        });
+    const auto firmware = discover_firmware(api, platform_ids, std::move(platforms));
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
@@ -266,7 +312,8 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
 #endif
     std::ostringstream timestamp;
     timestamp << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S+00:00");
-    catalog.replace(roms, files, identity, timestamp.str(), firmware);
+    catalog.replace(roms, files, identity, timestamp.str(), firmware,
+                    platform_ids ? Json(*platform_ids).dump() : every_platform);
     return catalog.stats();
 }
 } // namespace romm

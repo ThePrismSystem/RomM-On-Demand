@@ -107,11 +107,13 @@ RomMApi::Json RomMApi::get_json(const std::string& endpoint,
     }
 }
 
-void RomMApi::authenticate() const {
-    const auto platforms = get_platforms();
+RomMApi::Json RomMApi::authenticate() const {
+    auto platforms = get_platforms();
 
     if (!platforms.is_array())
         throw HttpProtocolError("Invalid RomM platform response");
+
+    return platforms;
 }
 
 RomMApi::Json RomMApi::get_platforms() const {
@@ -131,28 +133,34 @@ RomMApi::Json RomMApi::get_rom(std::uint64_t rom_id) const {
     return get_json("/api/roms/" + std::to_string(rom_id));
 }
 
-RomMApi::Json RomMApi::get_roms(std::uint64_t limit, std::uint64_t offset) const {
+RomMApi::Json RomMApi::get_roms(std::uint64_t limit, std::uint64_t offset,
+                                const std::vector<std::uint64_t>& platform_ids) const {
     if (limit == 0)
         throw HttpError("Page size must be positive");
 
-    return get_json("/api/roms?limit=" + std::to_string(limit) +
-                    "&offset=" + std::to_string(offset) +
-                    "&with_files=true"
-                    "&with_char_index=false"
-                    "&with_filter_values=false"
-                    "&with_rom_id_index=false"
-                    "&with_total=true");
+    std::string path = "/api/roms?limit=" + std::to_string(limit) +
+                       "&offset=" + std::to_string(offset) +
+                       "&with_files=true"
+                       "&with_char_index=false"
+                       "&with_filter_values=false"
+                       "&with_rom_id_index=false"
+                       "&with_total=true";
+    for (const auto id : platform_ids)
+        path += "&platform_ids=" + std::to_string(id);
+
+    return get_json(path);
 }
 
 void RomMApi::for_each_rom(const std::function<void(const Json&)>& callback,
-                           std::uint64_t page_size) const {
+                           std::uint64_t page_size,
+                           const std::vector<std::uint64_t>& platform_ids) const {
     if (!callback || page_size == 0)
         throw HttpError("Invalid catalog iteration");
 
     std::uint64_t offset = 0;
 
     while (true) {
-        const auto page = get_roms(page_size, offset);
+        const auto page = get_roms(page_size, offset, platform_ids);
 
         if (!page.is_object() || !page.contains("items") || !page["items"].is_array() ||
             !page.contains("total") || !page["total"].is_number_integer())

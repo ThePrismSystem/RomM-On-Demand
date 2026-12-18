@@ -82,6 +82,81 @@ class CatalogSyncTest : public testing::Test {
 
 } // namespace
 
+TEST(PlatformSelection, MatchesRomMSlugOrFolderName) {
+    const auto platforms = Catalog::Json::parse(R"([
+        {"id":7,"slug":"ngc","fs_slug":"gc"},
+        {"id":8,"slug":"wii","fs_slug":"wii"},
+        {"id":9,"slug":"nes","fs_slug":"nes"},
+        {"id":11,"slug":"unknown","fs_slug":"ngc"}])");
+
+    const auto selection = romm::select_platforms(platforms, {"ngc", "wii"});
+
+    EXPECT_EQ(selection.ids, (std::vector<std::uint64_t>{7, 8, 11}));
+    EXPECT_EQ(selection.folders, (std::set<std::string>{"gc", "ngc", "wii"}));
+}
+
+TEST(PlatformSelection, SelectsNothingWhenNoPlatformMatches) {
+    const auto platforms = Catalog::Json::parse(R"([{"id":9,"slug":"nes","fs_slug":"nes"}])");
+
+    const auto selection = romm::select_platforms(platforms, {"ngc"});
+
+    EXPECT_TRUE(selection.ids.empty());
+    EXPECT_TRUE(selection.folders.empty());
+}
+
+TEST(PlatformSelection, RejectsMalformedPlatformList) {
+    EXPECT_THROW(romm::select_platforms(Catalog::Json::object(), {"ngc"}), std::runtime_error);
+}
+
+TEST_F(CatalogSyncTest, DownloadsOnlyTheSelectedPlatforms) {
+    std::vector<std::string> urls;
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const auto& url, const auto&, const auto&) {
+                    if (url.find("/api/firmware") != std::string::npos)
+                        return response("[]");
+                    urls.push_back(url);
+                    return response(GAMECUBE_PAGE);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{7, 8});
+
+    ASSERT_EQ(urls.size(), 1u);
+    EXPECT_NE(urls[0].find("&platform_ids=7&platform_ids=8"), std::string::npos) << urls[0];
+    EXPECT_EQ(catalog.list_files(std::set<std::string>{"gc"}).size(), 1u);
+}
+
+TEST_F(CatalogSyncTest, DownloadsNothingWhenNoPlatformIsSelected) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    ADD_FAILURE() << "unexpected request " << url;
+                    return response(GAMECUBE_PAGE);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{});
+
+    EXPECT_TRUE(catalog.list_files().empty());
+    EXPECT_TRUE(catalog.get_info("last_sync").has_value());
+}
+
+TEST_F(CatalogSyncTest, StoresFirmwareOnlyForTheSelectedPlatforms) {
+    const auto api = server_with_firmware(list_of(GAMECUBE_FIRMWARE, PLAYSTATION_FIRMWARE));
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api, 100, std::vector<std::uint64_t>{7});
+
+    EXPECT_TRUE(catalog.lookup("/.firmware/gc/IPL.bin").has_value());
+    EXPECT_FALSE(catalog.lookup("/.firmware/psx/scph.bin").has_value());
+
+    romm::synchronize_catalog(catalog, api);
+
+    EXPECT_TRUE(catalog.lookup("/.firmware/psx/scph.bin").has_value());
+}
+
 TEST_F(CatalogSyncTest, SkipsFirmwareItCannotPlaceAndKeepsTheRest) {
     for (const std::string bad : {
              R"({"id":3,"platform_id":7,"file_name":"a.bin","full_path":"bios//gc/a.bin",
@@ -143,6 +218,27 @@ TEST_F(CatalogSyncTest, SkipsPlatformsItCannotPlaceFirmwareFor) {
 
     EXPECT_EQ(catalog.stats().at("files"), 1);
     EXPECT_EQ(catalog.stats().at("firmware_files"), 1);
+}
+
+TEST_F(CatalogSyncTest, RemembersWhichPlatformsItHolds) {
+    using Ids = std::vector<std::uint64_t>;
+    const auto api = server_with_firmware("[]");
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    EXPECT_FALSE(romm::holds_platforms(catalog, std::nullopt));
+    EXPECT_FALSE(romm::holds_platforms(catalog, Ids{}));
+
+    romm::synchronize_catalog(catalog, api, 100, Ids{9, 7});
+
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{7, 9}));
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{9}));
+    EXPECT_FALSE(romm::holds_platforms(catalog, Ids{7, 8}));
+    EXPECT_FALSE(romm::holds_platforms(catalog, std::nullopt));
+
+    romm::synchronize_catalog(catalog, api);
+
+    EXPECT_TRUE(romm::holds_platforms(catalog, Ids{8}));
+    EXPECT_TRUE(romm::holds_platforms(catalog, std::nullopt));
 }
 
 TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {

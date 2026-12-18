@@ -249,6 +249,8 @@ Check every result against ROMM_OK and use `romm_result_string` for error descri
 
 Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. Changes require a disconnected engine. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters.
 
+The platform list passed to `romm_engine_create` (RomM slugs or folder names) limits what is downloaded as well as what is listed. A later connection with platforms the stored catalog lacks synchronizes it again.
+
 See [romm.h](include/romm/romm.h) for all public declarations and API contracts.
 
 ## Validators

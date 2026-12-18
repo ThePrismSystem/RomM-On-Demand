@@ -40,13 +40,17 @@ ProtocolResult ConnectionManager::configure(const ConnectionProfile& profile) {
     return resolved;
 }
 
-std::unique_ptr<RomMApi> ConnectionManager::connect() const {
+std::unique_ptr<RomMApi> ConnectionManager::open() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
     const auto profile = vault_.load();
 
-    auto api = std::make_unique<RomMApi>(profile.server, profile.username, profile.password,
-                                         RomMApi::Transport{}, profile.allow_http);
+    return std::make_unique<RomMApi>(profile.server, profile.username, profile.password,
+                                     RomMApi::Transport{}, profile.allow_http);
+}
+
+std::unique_ptr<RomMApi> ConnectionManager::connect() const {
+    auto api = open();
 
     api->authenticate();
 
