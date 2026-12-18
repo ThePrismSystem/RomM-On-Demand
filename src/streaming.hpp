@@ -102,6 +102,9 @@ class BlockCache {
     Json snapshot();
     const std::size_t block_size, max_size;
     std::size_t max_run_bytes = std::size_t{8} << 20;
+    // The longest that one background request makes way for the game. Its connection times out
+    // after a minute.
+    std::chrono::milliseconds max_hold{10000};
 
   private:
     RomMApi& api_;
@@ -115,6 +118,8 @@ class BlockCache {
     std::condition_variable cv_;
     std::set<Key> pending_; // on their way to RAM
     unsigned storage_reads_ = 0;
+    unsigned game_transfers_ = 0;   // the game's own requests whose data is arriving
+    std::multiset<Key> game_waits_; // pending blocks that the game waits for
     std::list<Key> lru_;
     std::map<Key, std::pair<Block, std::list<Key>::iterator>> blocks_;
     std::map<std::uint64_t, std::string> etags_;
@@ -134,6 +139,8 @@ class BlockCache {
     };
     Counters priority_[2];
     std::map<uint64_t, Counters> files_;
+    struct GameWait;
+    struct GameTransfer;
     Json stats_locked() const;
     Json priority_stats_locked() const;
     Json per_file_stats_locked() const;
@@ -143,6 +150,10 @@ class BlockCache {
     void insert_locked(Key, Block);
     Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*,
                std::uint8_t& source);
+    // Called between the pieces of a background request that still has blocks `next` to `last` to
+    // come. Waits while other data that the game waits for arrives, and adds that time to `held`.
+    void make_way(std::uint64_t id, std::uint64_t next, std::uint64_t last, const std::atomic_bool*,
+                  std::chrono::steady_clock::duration& held);
     // Reads a block from storage, for the recording too.
     std::optional<DiskBlock> from_storage(Key, bool background);
 };

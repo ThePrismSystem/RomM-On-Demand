@@ -7,7 +7,7 @@ from dataclasses import replace
 import report
 import rmtr
 from rmtr import MIB, record
-from simulate import Settings, simulate, estimate
+from simulate import Settings, estimate, recorded_settings, simulate
 
 GAME = 100 * MIB
 
@@ -131,6 +131,8 @@ class SimulatorTest(unittest.TestCase):
         t = trace(window(), read(.2, 50))
         self.assertEqual(waits(t, settings(workers=1)), [.3])
         self.assertEqual(waits(t, settings(workers=1, yields=True)), [.2])
+        # A second one that waits for its first byte doesn't stop it.
+        self.assertEqual(simulate(trace(window(), read(0, 50)), settings(workers=1, yields=True)).requests, 2)
 
     def test_a_download_the_game_waits_for_goes_on(self):
         t = trace(window(), read(.2, 2))
@@ -156,6 +158,14 @@ class SimulatorTest(unittest.TestCase):
 
     def test_smaller_blocks_arrive_sooner(self):
         self.assertEqual(waits(trace(read(0, 3)), settings(block=MIB // 4)), [.125])
+
+    def test_a_download_that_made_way_is_not_taken_for_a_slow_one(self):
+        requests = [record(rmtr.REQUEST, 2 * t, 1.3, t * MIB, 2 * MIB, first=.1, held=1, detail=rmtr.BACKGROUND)
+                    for t in range(5)]
+        estimated = estimate(trace(*requests))
+        self.assertAlmostEqual(estimated["rate"], 10 * MIB, -4)
+        self.assertTrue(recorded_settings(trace(*requests)).yields)
+        self.assertFalse(recorded_settings(trace(read(0, 1))).yields)
 
     def test_the_connection_is_estimated_from_the_recording(self):
         requests = [record(rmtr.REQUEST, t, .3, t * MIB, 2 * MIB, first=.1) for t in range(5)]

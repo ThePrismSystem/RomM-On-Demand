@@ -37,7 +37,7 @@ class Settings:
     load_stored: bool = True  # move stored blocks to RAM ahead of the reads
     cold: bool = False  # nothing stored at the start
     learned: Optional[rmtr.Trace] = None  # an earlier session whose first reads are fetched first
-    yields: bool = False  # the background downloads pause while the game waits for something else
+    yields: bool = False  # the background downloads pause while data that the game waits for arrives
     ramp: int = 0  # blocks to read ahead after a jump, doubled while the game reads on; 0: always all
     parallel: int = 1  # requests at once for one large read of the game
     first_byte: float = .06
@@ -421,8 +421,7 @@ class _Simulator:
         self.running = self.link
         if self.s.yields:
             wanted = [r for r in self.link if self._wanted(r)]
-            if wanted or self.active:
-                self.running = wanted
+            self.running = wanted or self.link
         if self.running:
             left = max(0.0, min(r.left for r in self.running))
             self._at(self.now + left * len(self.running) / self.s.rate, self._progress, self.link_version)
@@ -478,7 +477,8 @@ def estimate(trace):
     out = {}
     requests = [r for r in trace.of(rmtr.REQUEST) if not r.detail & rmtr.FAILED]
     if requests:
-        transfers = [(r.start + r.first, r.start + r.duration) for r in requests]
+        # A download that made way for the game counts as if it had begun that much later.
+        transfers = [(r.start + r.first + r.held, r.start + r.duration) for r in requests]
         others = [sum(a < r.start + r.first and r.start < b for a, b in transfers) for r in requests]
         alone = [r.first for r, n in zip(requests, others) if n == 0]
         shared = [(r.first, n) for r, n in zip(requests, others) if n]
@@ -486,7 +486,7 @@ def estimate(trace):
         if alone and shared:
             out["first_byte_load"] = max(0.0, quantile([(first - out["first_byte"]) / n for first, n in shared], .5))
         busy, end = 0.0, 0.0
-        for a, b in sorted((r.start + r.first, r.start + r.duration) for r in requests):
+        for a, b in sorted(transfers):
             busy += max(0.0, b - max(a, end))
             end = max(end, b)
         if busy:
@@ -516,6 +516,7 @@ def recorded_settings(trace):
         window=ahead.get("maximum_blocks", 64),
         window_share=ahead.get("maximum_cache_fraction", .25),
         read_ahead=ahead.get("enabled", True),
+        yields=any(r.held for r in trace.of(rmtr.REQUEST)),
         **estimate(trace),
     )
 
@@ -534,7 +535,7 @@ def variants(base, trace):
     for workers in (2, 4, 8):
         if workers != base.workers:
             yield f"{workers} background downloads", replace(base, workers=workers)
-    yield "downloads pause while the game waits", replace(base, yields=True)
+    yield "downloads make way for the game", replace(base, yields=True)
     yield "large reads in 4 requests at once", replace(base, parallel=4)
     yield "read ahead 4 blocks after a jump", replace(base, ramp=4)
     yield "these three together", replace(base, yields=True, parallel=4, ramp=4)

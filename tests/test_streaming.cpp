@@ -1,9 +1,11 @@
 #include "progressive.hpp"
+#include "trace_file.hpp"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <functional>
 #include <future>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 using namespace romm;
@@ -179,6 +181,193 @@ TEST(NativeStreaming, KeepsTheBlocksThatArrivedBeforeAnError) {
     EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
     EXPECT_EQ(t.cache.stats()["http_errors"], 1);
     EXPECT_EQ(t.cache.stats()["pending_blocks"], 0);
+}
+namespace {
+using namespace std::chrono_literals;
+// Sends its responses block by block and asks `before` about each block first.
+struct Blockwise {
+    std::function<void(std::uint64_t first, std::uint64_t index)> before = [](auto, auto) {};
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions& options) {
+                    auto range = h.at("Range").substr(6);
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/400";
+                    for (auto b = start / 4; b <= end / 4; ++b) {
+                        before(start / 4, b - start / 4);
+                        for (auto i = b * 4; i < b * 4 + 4; ++i)
+                            r.body.push_back(Wide::at(i));
+                        options.received(r);
+                    }
+                    return r;
+                }};
+    RequestScheduler scheduler{2, 2};
+    Trace trace;
+    BlockCache cache{api, scheduler, 4, 1024, 1, 0, {}, nullptr, &trace};
+    BlockCache::Json file = {{"file_id", 7}, {"filename", "wide.bin"}, {"size_bytes", 400}};
+
+    auto download(std::uint64_t first, const std::atomic_bool* cancel = nullptr) {
+        return std::async(std::launch::async, [this, first, cancel] {
+            return cache.fetch_run(file, first, first + 7, true, cancel)->size();
+        });
+    }
+    auto play(std::uint64_t block, std::size_t blocks = 1) {
+        return std::async(std::launch::async,
+                          [this, block, blocks] { return cache.read(file, block * 4, blocks * 4).size(); });
+    }
+};
+template <class T> bool done(std::future<T>& f, std::chrono::milliseconds within = 3s) {
+    return f.wait_for(within) == std::future_status::ready;
+}
+// A download of blocks 0 to 7 that has begun, and a read of blocks 50 and 51 whose data arrives
+// slowly.
+struct GameWaits : ::testing::Test {
+    Blockwise s;
+    std::promise<void> asked, answer;
+    std::shared_future<void> game_asked = asked.get_future().share(), answered = answer.get_future().share();
+    std::atomic_bool fail{false};
+    std::future<std::size_t> download, read;
+    void begin(const std::atomic_bool* cancel = nullptr) {
+        s.before = [this](std::uint64_t first, std::uint64_t index) {
+            if (first == 0 && index == 1)
+                game_asked.wait();
+            if (first == 50 && index == 1) {
+                asked.set_value();
+                answered.wait();
+                if (fail)
+                    throw HttpError("Connection lost");
+            }
+        };
+        download = s.download(0, cancel);
+        read = s.play(50, 2);
+    }
+};
+} // namespace
+TEST_F(GameWaits, ADownloadMakesWayForTheGame) {
+    begin();
+    EXPECT_FALSE(done(download, 300ms));
+    answer.set_value();
+    EXPECT_EQ(read.get(), 8u);
+    EXPECT_TRUE(done(download));
+    EXPECT_EQ(download.get(), 32u);
+    EXPECT_EQ(s.cache.read(s.file, 0, 32), Wide(400).expected(0, 32));
+}
+TEST_F(GameWaits, ADownloadGoesOnAfterAFailedRequestOfTheGame) {
+    fail = true;
+    begin();
+    EXPECT_FALSE(done(download, 300ms));
+    answer.set_value();
+    EXPECT_THROW(read.get(), StreamError);
+    EXPECT_TRUE(done(download));
+}
+TEST_F(GameWaits, ADownloadMakesWayOnlyForSoLong) {
+    s.cache.max_hold = 50ms;
+    begin();
+    EXPECT_TRUE(done(download));
+    answer.set_value();
+    EXPECT_EQ(read.get(), 8u);
+}
+TEST_F(GameWaits, ADownloadThatMakesWayCanBeStopped) {
+    std::atomic_bool stop{false};
+    begin(&stop);
+    EXPECT_FALSE(done(download, 100ms));
+    stop = true;
+    EXPECT_TRUE(done(download));
+    EXPECT_THROW(download.get(), StreamError);
+    answer.set_value();
+    read.get();
+    EXPECT_EQ(s.cache.stats()["pending_blocks"], 0);
+}
+TEST_F(GameWaits, OtherReadsOfTheGameDontMakeWay) {
+    begin();
+    game_asked.wait();
+    auto other = s.play(70);
+    EXPECT_TRUE(done(other));
+    answer.set_value();
+}
+TEST_F(GameWaits, TheRecordingShowsHowLongADownloadMadeWay) {
+    auto path = std::filesystem::temp_directory_path() / ("romm-hold-" + std::to_string(std::random_device{}()));
+    s.trace.start(path, {});
+    begin();
+    EXPECT_FALSE(done(download, 300ms));
+    answer.set_value();
+    download.get();
+    read.get();
+    s.trace.stop();
+    auto requests = TraceFile(path).of(Trace::Kind::request);
+    std::filesystem::remove(path);
+    ASSERT_EQ(requests.size(), 2u);
+    for (auto& r : requests) {
+        if (r.detail & Trace::background)
+            EXPECT_GE(r.held, 250);
+        else
+            EXPECT_EQ(r.held, 0);
+    }
+}
+TEST(NativeStreaming, ADownloadGoesOnUntilTheGamesDataArrives) {
+    Blockwise s;
+    std::promise<void> asked, answer;
+    auto game_asked = asked.get_future().share(), answered = answer.get_future().share();
+    s.before = [&](std::uint64_t first, std::uint64_t index) {
+        if (first == 0 && index == 1)
+            game_asked.wait();
+        if (first == 50) {
+            asked.set_value();
+            answered.wait();
+        }
+    };
+    auto download = s.download(0);
+    auto read = s.play(50);
+    EXPECT_TRUE(done(download));
+    answer.set_value();
+    EXPECT_EQ(read.get(), 4u);
+}
+TEST(NativeStreaming, ADownloadTheGameWaitsForGoesOn) {
+    Blockwise s;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    s.before = [&](std::uint64_t first, std::uint64_t index) {
+        if (first == 0 && index == 2)
+            released.wait();
+        // The other download starts once the game waits for block 5.
+        while (first == 20 && s.cache.stats()["pending_waits"] == 0)
+            std::this_thread::yield();
+    };
+    auto needed = s.download(0);
+    while (s.cache.stats()["pending_blocks"] == 0)
+        std::this_thread::yield();
+    auto other = s.download(20);
+    auto read = s.play(5);
+    EXPECT_FALSE(done(other, 300ms));
+    release.set_value();
+    EXPECT_TRUE(done(read));
+    EXPECT_TRUE(done(needed));
+    EXPECT_TRUE(done(other));
+}
+TEST(NativeStreaming, ADownloadThatMakesWayGoesOnWhenTheGameNeedsIt) {
+    Blockwise s;
+    std::promise<void> asked, answer;
+    auto game_asked = asked.get_future().share(), answered = answer.get_future().share();
+    s.before = [&](std::uint64_t first, std::uint64_t index) {
+        if (first == 0 && index == 1)
+            game_asked.wait();
+        if (first == 50 && index == 1) {
+            asked.set_value();
+            answered.wait();
+        }
+    };
+    auto download = s.download(0);
+    auto read = s.play(50, 2);
+    EXPECT_FALSE(done(download, 100ms));
+    auto second = s.play(6);
+    EXPECT_TRUE(done(second));
+    EXPECT_FALSE(done(read, 0ms));
+    answer.set_value();
 }
 TEST(NativeStreaming, HandsOutACachedBlockWithoutCopyingIt) {
     Wide w(32);
