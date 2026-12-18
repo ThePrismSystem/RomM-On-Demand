@@ -375,6 +375,19 @@ BlockCache::Json BlockCache::priority_stats() {
     return priority_stats_locked();
 }
 
+BlockCache::Json BlockCache::file_stats(std::uint64_t id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::uint64_t cached = 0;
+    for (auto i = blocks_.lower_bound({id, 0}); i != blocks_.end() && i->first.first == id; ++i)
+        cached += i->second.first.size();
+    auto file = files_.find(id);
+    auto out = file == files_.end() ? Counters{}.json() : file->second.json();
+    out["cached_bytes"] = cached;
+    out["total_cached_bytes"] = bytes_;
+    out["max_cached_bytes"] = max_size;
+    out["total_downloaded_bytes"] = downloaded_;
+    return out;
+}
 BlockCache::Json BlockCache::per_file_stats() {
     std::lock_guard<std::mutex> lock(mutex_);
     return per_file_stats_locked();

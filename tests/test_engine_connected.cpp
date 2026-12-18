@@ -56,6 +56,9 @@ class ConnectedEngine : public ::testing::Test {
     std::string totals() {
         return text([&](char* b, size_t n, size_t* r) { return romm_engine_stats(engine, b, n, r); });
     }
+    std::string stats(romm_file_id_t id) {
+        return text([&](char* b, size_t n, size_t* r) { return romm_engine_file_stats(engine, id, b, n, r); });
+    }
     static bool has(const std::string& text, const std::string& part) {
         return text.find(part) != std::string::npos;
     }
@@ -141,4 +144,16 @@ TEST_F(ConnectedEngine, DownloadsTheWholeGameBeingPlayed) {
     ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
     auto whole = R"("cached_bytes":)" + std::to_string(FakeRomM::file_size) + ",";
     EXPECT_TRUE(soon([&] { return has(totals(), whole); })) << totals();
+}
+TEST_F(ConnectedEngine, ReportsTheStatsOfOneFile) {
+    open(nullptr, R"({"cache":{"block_size_mib":1}})");
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    char byte = 0;
+    std::size_t count = 0;
+    ASSERT_EQ(romm_engine_read_at(engine, file, 5, &byte, 1, &count), ROMM_OK);
+    EXPECT_TRUE(has(stats(101), R"("cached_bytes":1048576,)")) << stats(101);
+    EXPECT_TRUE(has(stats(101), R"("downloading":false)")) << stats(101);
+    EXPECT_TRUE(has(stats(102), R"("cached_bytes":0,)")) << stats(102);
+    EXPECT_TRUE(has(stats(102), R"("total_cached_bytes":1048576)")) << stats(102);
 }

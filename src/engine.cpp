@@ -104,6 +104,22 @@ template <class F> romm_result_t protect(F f) noexcept {
     }
     return ROMM_ERROR_INTERNAL;
 }
+// Returns a JSON text through a buffer of the caller's: `make` builds the JSON.
+template <class F>
+romm_result_t json_result(char* buffer, size_t capacity, size_t* required, F make) noexcept {
+    if (!required || (!buffer && capacity))
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    *required = 0;
+    bool small = false;
+    const auto result = protect([&] {
+        const std::string json = make().dump();
+        *required = json.size() + 1;
+        small = !buffer || capacity < *required;
+        if (!small)
+            std::memcpy(buffer, json.c_str(), *required);
+    });
+    return result == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : result;
+}
 size_t mib(const Settings& s, const char* k) {
     auto n = s.at(k).get<uint64_t>();
     if (n > std::numeric_limits<size_t>::max() / 1048576)
@@ -177,27 +193,13 @@ romm_result_t romm_engine_probe_protocol(const char* server, romm_protocol_statu
 
 romm_result_t romm_engine_get_settings(romm_engine_t* e, char* buffer, size_t capacity,
                                        size_t* required) {
-    if (!e || !required || (!buffer && capacity))
+    if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
 
-    *required = 0;
-    bool small = false;
-
-    const auto result = protect([&] {
+    return json_result(buffer, capacity, required, [&] {
         std::shared_lock<std::shared_mutex> lock(e->gate);
-
-        const auto json = e->settings.dump();
-        *required = json.size() + 1;
-
-        if (!buffer || capacity < *required) {
-            small = true;
-            return;
-        }
-
-        std::memcpy(buffer, json.c_str(), *required);
+        return e->settings;
     });
-
-    return result == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : result;
 }
 
 romm_result_t romm_engine_set_settings(romm_engine_t* e, const char* settings_json) {
@@ -501,21 +503,25 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
     });
 }
 romm_result_t romm_engine_stats(romm_engine_t* e, char* buffer, size_t capacity, size_t* required) {
-    if (!e || !required || (!buffer && capacity))
+    if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
-    bool small = false;
-    auto r = protect([&] {
+    return json_result(buffer, capacity, required, [&] {
         std::shared_lock<std::shared_mutex> lock(e->gate);
         require_connected(e);
-        auto json = e->cache->snapshot().dump();
-        *required = json.size() + 1;
-        if (!buffer || capacity < *required) {
-            small = true;
-            return;
-        }
-        std::memcpy(buffer, json.c_str(), *required);
+        return e->cache->snapshot();
     });
-    return r == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : r;
+}
+romm_result_t romm_engine_file_stats(romm_engine_t* e, romm_file_id_t id, char* buffer,
+                                     size_t capacity, size_t* required) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return json_result(buffer, capacity, required, [&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        require_connected(e);
+        auto stats = e->cache->file_stats(id);
+        stats["downloading"] = e->downloader->downloading(id);
+        return stats;
+    });
 }
 romm_result_t romm_engine_test_connection(romm_engine_t* e) {
     if (!e)
@@ -537,21 +543,13 @@ romm_result_t romm_engine_test_connection(romm_engine_t* e) {
 }
 static romm_result_t list_content(romm_engine_t* e, char* buffer, size_t capacity,
                                   size_t* required, bool include_firmware) {
-    if (!e || !required || (!buffer && capacity))
+    if (!e)
         return ROMM_ERROR_INVALID_ARGUMENT;
-    bool small = false;
-    auto r = protect([&] {
+    return json_result(buffer, capacity, required, [&] {
         std::shared_lock<std::shared_mutex> lock(e->gate);
         require_connected(e);
-        auto json = e->library->list_files(include_firmware).dump();
-        *required = json.size() + 1;
-        if (!buffer || capacity < *required) {
-            small = true;
-            return;
-        }
-        std::memcpy(buffer, json.c_str(), *required);
+        return e->library->list_files(include_firmware);
     });
-    return r == ROMM_OK && small ? ROMM_ERROR_BUFFER_TOO_SMALL : r;
 }
 romm_result_t romm_engine_list_files(romm_engine_t* e, char* buffer,
                                      size_t capacity, size_t* required) {

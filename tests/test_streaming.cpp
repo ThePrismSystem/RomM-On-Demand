@@ -180,6 +180,35 @@ TEST(NativeStreaming, KeepsTheBlocksThatArrivedBeforeAnError) {
     EXPECT_EQ(t.cache.stats()["http_errors"], 1);
     EXPECT_EQ(t.cache.stats()["pending_blocks"], 0);
 }
+TEST(NativeStreaming, FileStatsCountOnlyThatFilesBytes) {
+    Fixture f;
+    f.cache.fetch(f.file, 0);
+    auto other = f.file;
+    other["file_id"] = 43;
+    f.cache.fetch(other, 1);
+    auto stats = f.cache.file_stats(42);
+    EXPECT_EQ(stats["cached_bytes"], 4);
+    EXPECT_EQ(stats["downloaded_bytes"], 4);
+    EXPECT_EQ(stats["http_requests"], 1);
+    EXPECT_EQ(stats["total_cached_bytes"], 8);
+    EXPECT_EQ(stats["max_cached_bytes"], 8);
+    EXPECT_EQ(stats["total_downloaded_bytes"], 8);
+}
+TEST(NativeStreaming, FileStatsLeaveOutEvictedBlocks) {
+    Fixture f;
+    BlockCache small(f.api, f.scheduler, 4, 4, 1, 0);
+    small.fetch(f.file, 0);
+    small.fetch(f.file, 1);
+    auto stats = small.file_stats(42);
+    EXPECT_EQ(stats["cached_bytes"], 4);
+    EXPECT_EQ(stats["downloaded_bytes"], 8);
+}
+TEST(NativeStreaming, FileStatsOfAnUnreadFileAreZero) {
+    Fixture f;
+    auto stats = f.cache.file_stats(99);
+    EXPECT_EQ(stats["cached_bytes"], 0);
+    EXPECT_EQ(stats["http_requests"], 0);
+}
 TEST(NativeStreaming, CrossBlockReadAndEOF) {
     Fixture f;
     EXPECT_EQ(f.cache.read(f.file, 2, 5), (BlockCache::Bytes{'c', 'd', 'e', 'f', 'g'}));
@@ -383,6 +412,28 @@ TEST(NativeProgressive, ResumesAfterTheNetworkReturns) {
     d.notify_read(w.file, 28, 4);
     EXPECT_TRUE(d.idle());
     EXPECT_EQ(w.requested().size(), requests);
+}
+TEST(NativeProgressive, ReportsWhetherAFileIsDownloading) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    w.before_response = [&] {
+        if (first.exchange(false)) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    EXPECT_FALSE(d.downloading(7));
+    d.start(w.file);
+    entered.get_future().wait();
+    EXPECT_TRUE(d.downloading(7));
+    EXPECT_FALSE(d.downloading(8));
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_FALSE(d.downloading(7));
 }
 TEST(NativeProgressive, ShutdownPreventsNewJobs) {
     Fixture f;

@@ -250,6 +250,12 @@ class ProgressiveDownloader {
         std::lock_guard<std::mutex> lock(mutex_);
         return jobs_.empty() && restart_.empty();
     }
+    // Whether the file's background download is running.
+    bool downloading(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto i = jobs_.find(id);
+        return i != jobs_.end() && !i->second->stop;
+    }
     void shutdown() {
         {
             std::lock_guard<std::mutex> lock(mutex_);

@@ -247,7 +247,7 @@ JSON-returning functions use a two-call buffer contract: pass NULL and zero capa
 
 Check every result against ROMM_OK and use `romm_result_string` for error descriptions. Network operations may block; interactive hosts should run them outside their UI thread.
 
-Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. Changes require a disconnected engine. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters.
+Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and update configuration. Changes require a disconnected engine. Use `romm_engine_refresh_catalog` to refresh metadata; a successful call may report that publication is deferred. Retry with reuse_staged set to 1 when active operations finish. `romm_engine_stats` exposes cache and request counters, and `romm_engine_file_stats` those of one file.
 
 The platform list passed to `romm_engine_create` (RomM slugs or folder names) limits what is downloaded as well as what is listed. A later connection with platforms the stored catalog lacks synchronizes it again.
 

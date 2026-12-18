@@ -90,6 +90,11 @@ ROMM_API romm_result_t romm_engine_close_file(romm_engine_t* engine, romm_handle
  * downloading while it is open. The mark lasts until then or until the engine disconnects.
  * Returns ROMM_ERROR_NOT_FOUND for a file that isn't in the catalog. */
 ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_file_id_t id);
+/* JSON counters for one file: its bytes in memory, downloads and requests, whether its background
+ * download is running, and the cache's totals. The counters are zero for a file that wasn't read.
+ * Same buffer protocol as romm_engine_stats. */
+ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
+                                              char* buffer, size_t capacity, size_t* required);
 
 /* Protocol discovery results. */
 typedef int32_t romm_protocol_status_t;
