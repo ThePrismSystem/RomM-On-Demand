@@ -322,6 +322,8 @@ class RomMSettingsActivity : AppCompatActivity() {
         val group = findViewById<RadioGroup>(R.id.romm_storage_locations)
         val locations = StorageLocations.list(this)
         findViewById<View>(R.id.romm_storage_none).isVisible = locations.isEmpty()
+        findViewById<View>(R.id.romm_storage_missing).isVisible =
+            StorageLocations.isMissing(prefs.storageLocation, locations.map { it.path })
         val chosen = prefs.storageLocation ?: locations.firstOrNull()?.path
         group.removeAllViews()
         for (location in locations) {

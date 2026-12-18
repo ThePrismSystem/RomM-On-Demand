@@ -23,6 +23,9 @@ object StorageLocations {
         }
     }
 
+    /** Whether the chosen drive is gone (an SD card taken out); the cache then runs from RAM only. */
+    fun isMissing(chosen: String?, available: List<String>): Boolean = chosen != null && chosen !in available
+
     /** The folders that exist on a mounted volume; Android lists a removed card's folder as null. */
     fun usable(dirs: List<File?>, mounted: (File) -> Boolean): List<File> = dirs.filterNotNull().filter(mounted)
 }

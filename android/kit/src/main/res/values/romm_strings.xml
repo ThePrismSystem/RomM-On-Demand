@@ -50,6 +50,7 @@
     <string name="romm_storage_location_entry">%1$s · %2$s free</string>
     <string name="romm_storage_internal">Internal storage</string>
     <string name="romm_storage_external">SD card</string>
+    <string name="romm_storage_missing">The chosen storage isn\'t available. Streaming uses RAM only until it\'s back, or choose another location.</string>
     <string name="romm_storage_none">No storage available. Streaming uses RAM only.</string>
     <string name="romm_storage_clear">Clear storage cache</string>
     <string name="romm_storage_cleared">Storage cache cleared</string>
