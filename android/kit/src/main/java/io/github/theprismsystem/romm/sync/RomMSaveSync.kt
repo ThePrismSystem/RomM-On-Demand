@@ -340,7 +340,7 @@ object RomMSaveSync {
     private fun turnedDown(key: String, remote: RemoteAsset?): Boolean =
         remote?.contentHash != null && remote.contentHash == remembered.declined(key)
 
-    /** Today's automatic pull, for when there's nothing to ask; never takes a turned-down version. */
+    /** The automatic pull, for when there's nothing to ask; never takes a turned-down version. */
     private fun pullAutomatically(prepared: Prepared, gate: BootGate) {
         val target = prepared.target
         val prefs = RomMManager.prefs

@@ -601,8 +601,8 @@ TEST(StoredStreaming, ChangedETagDropsStoredData) {
     ASSERT_TRUE(s.disk.contains(7, 0));
     EXPECT_EQ(s.disk.read(7, 0)->tag, s.tag);
 }
-// A file replaced on the server while part of its old version is stored: a game that has read old
-// data gets an error, never the two versions mixed.
+// When a file is replaced on the server while part of its old version is stored, a game that has
+// read old data gets an error.
 TEST(StoredStreaming, NeverMixesTwoVersionsOfAFile) {
     Stored s;
     s.cache.read(s.file, 0, 8);

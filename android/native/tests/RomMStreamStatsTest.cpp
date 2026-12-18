@@ -173,7 +173,6 @@ TEST(RomMStreamStats, JoinsLinesForThePanel)
   EXPECT_EQ(RomM::JoinLines({}), "");
 }
 
-// Moved from dolphin-romm's own tests of the panel.
 namespace
 {
 using namespace std::chrono_literals;
