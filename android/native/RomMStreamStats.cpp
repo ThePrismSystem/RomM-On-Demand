@@ -6,7 +6,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
 
 namespace RomM
 {
@@ -35,168 +34,23 @@ std::string Format(const char* format, ...)
   return buffer;
 }
 
-// Reads the top-level numbers and booleans of a JSON object; nested values are skipped.
-class FlatJson
+// What follows a member's name in the flat JSON object the engine writes; empty without it.
+std::string_view Member(std::string_view json, std::string_view key)
 {
-public:
-  explicit FlatJson(std::string_view text) : m_text(text) {}
+  const std::string name = '"' + std::string(key) + "\":";
+  const std::size_t at = json.find(name);
+  return at == std::string_view::npos ? std::string_view{} : json.substr(at + name.size());
+}
 
-  bool Parse()
-  {
-    SkipSpace();
-    if (!Take('{'))
-      return false;
-    SkipSpace();
-    if (!Take('}'))
-    {
-      do
-      {
-        SkipSpace();
-        std::string key;
-        if (!String(&key))
-          return false;
-        SkipSpace();
-        if (!Take(':'))
-          return false;
-        SkipSpace();
-        if (!Member(key))
-          return false;
-        SkipSpace();
-      } while (Take(','));
-      if (!Take('}'))
-        return false;
-    }
-    SkipSpace();
-    return m_pos == m_text.size();
-  }
+std::uint64_t Number(std::string_view json, std::string_view key)
+{
+  return std::strtoull(std::string(Member(json, key)).c_str(), nullptr, 10);
+}
 
-  std::uint64_t Number(const std::string& key) const
-  {
-    const auto it = m_numbers.find(key);
-    return it == m_numbers.end() || it->second < 0 ? 0 : static_cast<std::uint64_t>(it->second);
-  }
-
-  bool Bool(const std::string& key) const
-  {
-    const auto it = m_bools.find(key);
-    return it != m_bools.end() && it->second;
-  }
-
-private:
-  bool Member(const std::string& key)
-  {
-    if (Word("true"))
-      return m_bools[key] = true, true;
-    if (Word("false"))
-      return m_bools[key] = false, true;
-    if (m_pos < m_text.size() && (m_text[m_pos] == '-' || (m_text[m_pos] >= '0' && m_text[m_pos] <= '9')))
-    {
-      const std::string number(m_text.substr(m_pos, m_text.find_first_of(",}] \t\r\n", m_pos) - m_pos));
-      char* end = nullptr;
-      const double value = std::strtod(number.c_str(), &end);
-      if (end != number.c_str() + number.size())
-        return false;
-      m_numbers[key] = value;
-      m_pos += number.size();
-      return true;
-    }
-    return Skip(0);
-  }
-
-  // Skips any JSON value.
-  bool Skip(int depth)
-  {
-    if (depth > 32 || m_pos >= m_text.size())
-      return false;
-    const char c = m_text[m_pos];
-    if (c == '"')
-      return String(nullptr);
-    if (c == '{' || c == '[')
-    {
-      const char close = c == '{' ? '}' : ']';
-      ++m_pos;
-      SkipSpace();
-      if (Take(close))
-        return true;
-      do
-      {
-        SkipSpace();
-        if (c == '{')
-        {
-          if (!String(nullptr))
-            return false;
-          SkipSpace();
-          if (!Take(':'))
-            return false;
-          SkipSpace();
-        }
-        if (!Skip(depth + 1))
-          return false;
-        SkipSpace();
-      } while (Take(','));
-      return Take(close);
-    }
-    if (Word("true") || Word("false") || Word("null"))
-      return true;
-    const std::size_t end = m_text.find_first_of(",}] \t\r\n", m_pos);
-    if (end == m_pos)
-      return false;
-    m_pos = end == std::string_view::npos ? m_text.size() : end;
-    return true;
-  }
-
-  bool String(std::string* out)
-  {
-    if (!Take('"'))
-      return false;
-    while (m_pos < m_text.size())
-    {
-      const char c = m_text[m_pos++];
-      if (c == '"')
-        return true;
-      if (c == '\\')
-      {
-        if (m_pos >= m_text.size())
-          return false;
-        ++m_pos;
-        continue;
-      }
-      if (out)
-        out->push_back(c);
-    }
-    return false;
-  }
-
-  bool Word(std::string_view word)
-  {
-    if (m_text.substr(m_pos, word.size()) != word)
-      return false;
-    m_pos += word.size();
-    return true;
-  }
-
-  bool Take(char c)
-  {
-    if (m_pos >= m_text.size() || m_text[m_pos] != c)
-      return false;
-    ++m_pos;
-    return true;
-  }
-
-  void SkipSpace()
-  {
-    while (m_pos < m_text.size() && (m_text[m_pos] == ' ' || m_text[m_pos] == '\t' ||
-                                     m_text[m_pos] == '\r' || m_text[m_pos] == '\n'))
-    {
-      ++m_pos;
-    }
-  }
-
-  std::string_view m_text;
-  std::size_t m_pos = 0;
-  std::map<std::string, double> m_numbers;
-  std::map<std::string, bool> m_bools;
-};
+bool Bool(std::string_view json, std::string_view key)
+{
+  return Member(json, key).substr(0, 4) == "true";
+}
 }  // namespace
 
 std::string JoinLines(const std::vector<Line>& lines)
@@ -213,24 +67,23 @@ std::string JoinLines(const std::vector<Line>& lines)
 
 std::optional<FileSample> ParseFileSample(std::string_view json, std::uint64_t file_size)
 {
-  FlatJson stats(json);
-  if (!stats.Parse())
+  if (json.size() < 2 || json.front() != '{' || json.back() != '}')
     return std::nullopt;
 
   FileSample sample;
   sample.file_size = file_size;
-  sample.cached_bytes = stats.Number("cached_bytes");
-  sample.downloading = stats.Bool("downloading");
-  sample.http_requests = stats.Number("http_requests");
-  sample.http_time_ms = stats.Number("http_time_ms");
-  sample.http_errors = stats.Number("http_errors");
-  sample.total_cached_bytes = stats.Number("total_cached_bytes");
-  sample.max_cached_bytes = stats.Number("max_cached_bytes");
-  sample.total_downloaded_bytes = stats.Number("total_downloaded_bytes");
-  sample.disk_cached_bytes = stats.Number("disk_cached_bytes");
-  sample.total_disk_bytes = stats.Number("total_disk_bytes");
-  sample.max_disk_bytes = stats.Number("max_disk_bytes");
-  sample.disk_usable = stats.Bool("disk_usable");
+  sample.cached_bytes = Number(json, "cached_bytes");
+  sample.downloading = Bool(json, "downloading");
+  sample.http_requests = Number(json, "http_requests");
+  sample.http_time_ms = Number(json, "http_time_ms");
+  sample.http_errors = Number(json, "http_errors");
+  sample.total_cached_bytes = Number(json, "total_cached_bytes");
+  sample.max_cached_bytes = Number(json, "max_cached_bytes");
+  sample.total_downloaded_bytes = Number(json, "total_downloaded_bytes");
+  sample.disk_cached_bytes = Number(json, "disk_cached_bytes");
+  sample.total_disk_bytes = Number(json, "total_disk_bytes");
+  sample.max_disk_bytes = Number(json, "max_disk_bytes");
+  sample.disk_usable = Bool(json, "disk_usable");
   return sample;
 }
 

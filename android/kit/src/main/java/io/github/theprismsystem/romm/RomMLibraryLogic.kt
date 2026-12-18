@@ -122,7 +122,8 @@ object RomMGameList {
 
 object RomMServer {
     sealed interface Step {
-        data class SignIn(val url: String, val allowHttp: Boolean) : Step
+        /** Over HTTPS, which the server offers whatever address was typed. */
+        data class SignIn(val url: String) : Step
         data class AskHttp(val url: String) : Step
         data object CertificateFailure : Step
         data object Unreachable : Step
@@ -141,10 +142,10 @@ object RomMServer {
     }
 
     fun nextStep(input: String, probeStatus: Int): Step {
-        val url = normalize(input)
+        val host = normalize(input).substringAfter("://")
         return when (probeStatus) {
-            RomMNative.PROTOCOL_HTTPS_AVAILABLE -> Step.SignIn(url, allowHttp = url.startsWith("http://"))
-            RomMNative.PROTOCOL_HTTP_APPROVAL_REQUIRED -> Step.AskHttp("http://" + url.substringAfter("://"))
+            RomMNative.PROTOCOL_HTTPS_AVAILABLE -> Step.SignIn("https://$host")
+            RomMNative.PROTOCOL_HTTP_APPROVAL_REQUIRED -> Step.AskHttp("http://$host")
             RomMNative.PROTOCOL_CERTIFICATE_FAILURE -> Step.CertificateFailure
             else -> Step.Unreachable
         }

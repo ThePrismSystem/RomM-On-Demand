@@ -173,16 +173,16 @@ class RomMServerTest {
     @Test
     fun signsInOverHttpsForABareHostThatAnswersOverHttps() {
         assertEquals(
-            RomMServer.Step.SignIn("https://romm.example", allowHttp = false),
+            RomMServer.Step.SignIn("https://romm.example"),
             RomMServer.nextStep("romm.example", RomMNative.PROTOCOL_HTTPS_AVAILABLE)
         )
     }
 
     @Test
-    fun signsInOverHttpWhenTheUserTypedHttp() {
+    fun signsInOverHttpsEvenWhenTheUserTypedHttp() {
         assertEquals(
-            RomMServer.Step.SignIn("http://192.168.1.5:8080", allowHttp = true),
-            RomMServer.nextStep("http://192.168.1.5:8080/", RomMNative.PROTOCOL_HTTPS_AVAILABLE)
+            RomMServer.Step.SignIn("https://romm.example:8080"),
+            RomMServer.nextStep("http://romm.example:8080/", RomMNative.PROTOCOL_HTTPS_AVAILABLE)
         )
     }
 

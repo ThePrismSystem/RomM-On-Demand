@@ -60,7 +60,7 @@ object RomMCovers {
         if (listed != null) {
             val hadCovers = index().isNotEmpty()
             covers = listed
-            runCatching { indexFile().writeText(json.encodeToString(indexSerializer, listed)) }
+            runCatching { indexFile().writeAtomically(json.encodeToString(indexSerializer, listed).toByteArray()) }
             RomMCoverPaths.stale(directory().list()?.toSet() ?: emptySet(), listed)
                 .forEach { File(directory(), it).delete() }
             if (!hadCovers && listed.isNotEmpty()) withContext(Dispatchers.Main) { RomMManager.host.onCoversChanged() }
