@@ -368,7 +368,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         options.transfer_timeout_ms = milliseconds(s["timeout"][1].get<double>());
         ROMM_CONNECT_STAGE("Create block cache");
         auto cache = std::make_unique<BlockCache>(
-            *api, *scheduler, mib(s, "block_size_mib"), mib(s, "max_size_mib"),
+            *api, *scheduler, block_size_bytes(e->settings), mib(s, "max_size_mib"),
             s["retry_attempts"].get<unsigned>(), s["retry_delay"].get<double>(), options);
         auto& a = s["read_ahead"];
         ROMM_CONNECT_STAGE("Create progressive downloader");

@@ -73,6 +73,40 @@ TEST(SettingsValidation, RejectsInvalidCapacity) {
                  std::invalid_argument);
 }
 
+TEST(SettingsValidation, DefaultBlockIsOneMebibyte) {
+    EXPECT_EQ(romm::block_size_bytes(default_settings()), 1048576u);
+}
+
+TEST(SettingsValidation, AcceptsFractionalBlockSize) {
+    const auto settings = normalize_settings({{"cache", {{"block_size_mib", 0.25}}}});
+    EXPECT_EQ(romm::block_size_bytes(settings), 262144u);
+}
+
+TEST(SettingsValidation, KeepsWholeMebibyteBlockSizes) {
+    const auto settings = normalize_settings({{"cache", {{"block_size_mib", 2}}}});
+    EXPECT_EQ(romm::block_size_bytes(settings), 2097152u);
+}
+
+TEST(SettingsValidation, RejectsBlockSizeBelow64KiB) {
+    EXPECT_THROW(normalize_settings({{"cache", {{"block_size_mib", 0.03125}}}}),
+                 std::invalid_argument);
+}
+
+TEST(SettingsValidation, RejectsBlockSizeOffA64KiBStep) {
+    EXPECT_THROW(normalize_settings({{"cache", {{"block_size_mib", 0.3}}}}), std::invalid_argument);
+}
+
+TEST(SettingsValidation, WritesWholeBlockSizesWithoutAFraction) {
+    const auto dump = [](double size) {
+        return normalize_settings({{"cache", {{"block_size_mib", size}}}})["cache"]["block_size_mib"]
+            .dump();
+    };
+    EXPECT_EQ(dump(1.0), "1");
+    EXPECT_EQ(dump(2.0), "2");
+    EXPECT_EQ(dump(0.25), "0.25");
+    EXPECT_EQ(dump(1.5), "1.5");
+}
+
 TEST(SettingsValidation, RejectsBooleanInteger) {
     EXPECT_THROW(normalize_settings({{"catalog", {{"page_size", true}}}}), std::invalid_argument);
 }
