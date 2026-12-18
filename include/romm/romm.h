@@ -86,14 +86,18 @@ ROMM_API romm_result_t romm_engine_read_at(romm_engine_t* engine, romm_handle_t 
                                            size_t* count);
 ROMM_API romm_result_t romm_engine_close_file(romm_engine_t* engine, romm_handle_t handle);
 /* Marks the file about to be played: while it is open, the whole file downloads in the
- * background from the moment it opens. Each call replaces the previous call's file. */
+ * background from the moment it opens. Each call replaces the previous call's file, which keeps
+ * downloading while it is open. The mark lasts until then or until the engine disconnects.
+ * Returns ROMM_ERROR_NOT_FOUND for a file that isn't in the catalog. */
 ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_file_id_t id);
-/* JSON counters for one file: its bytes in memory, downloads and requests, whether its background
- * download is running, and the cache's totals. Same buffer protocol as romm_engine_stats. */
+/* JSON counters for one file: its bytes in memory and in storage, downloads and requests, whether
+ * its background download is running, and the caches' totals. The counters are zero for a file that
+ * wasn't read. Same buffer protocol as romm_engine_stats. */
 ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
                                               char* buffer, size_t capacity, size_t* required);
-/* Deletes the storage cache: the romm-cache-v1 folder under the cache.disk.path setting, and
- * nothing else there. Works whether or not the engine is connected. */
+/* Deletes what the storage cache holds: the romm-cache-v1 folder under the cache.disk.path setting,
+ * and nothing else there. Works whether or not the engine is connected. Returns ROMM_ERROR_STORAGE
+ * when the drive doesn't allow all of it. */
 ROMM_API romm_result_t romm_engine_clear_disk_cache(romm_engine_t* engine);
 
 /* Protocol discovery results. */
@@ -117,11 +121,13 @@ ROMM_API romm_result_t romm_engine_get_settings(romm_engine_t* engine, char* buf
                                                 size_t capacity, size_t* required);
 
 /* Merge supplied settings into current configuration.
- * Changes are persisted. A connected engine applies them at once while no file is open
- * or downloading in the background, and returns ROMM_ERROR_INVALID_STATE otherwise. */
+ * Changes are persisted. A connected engine applies them at once, which empties the RAM cache,
+ * while no file is open or downloading in the background and the catalog isn't refreshing;
+ * otherwise it returns ROMM_ERROR_INVALID_STATE. On an error the previous settings stay in use.
+ * A new cache.disk.path, or an empty one, deletes the storage cache at the previous path. */
 ROMM_API romm_result_t romm_engine_set_settings(romm_engine_t* engine, const char* settings_json);
 
-/* Restore and persist default settings while disconnected. */
+/* Restore and persist default settings, under the same conditions as romm_engine_set_settings. */
 ROMM_API romm_result_t romm_engine_reset_settings(romm_engine_t* engine);
 
 #ifdef __ANDROID__

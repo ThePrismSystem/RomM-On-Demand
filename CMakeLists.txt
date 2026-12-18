@@ -163,6 +163,7 @@ if(ROMM_BUILD_TESTS)
         romm GTest::gtest_main
     )
 
+
     add_executable(
         romm_http_tests
         tests/test_http.cpp
@@ -183,6 +184,12 @@ if(ROMM_BUILD_TESTS)
         romm_http_tests PRIVATE
         romm_http GTest::gtest_main
     )
+
+    # Their test server uses POSIX sockets.
+    if(NOT WIN32)
+        target_sources(romm_cpp_tests PRIVATE tests/test_engine_connected.cpp)
+        target_sources(romm_http_tests PRIVATE tests/test_http_transfer.cpp)
+    endif()
 
     # The Android kit's native glue, which has no Android dependency outside the JNI file.
     add_executable(

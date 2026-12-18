@@ -64,7 +64,7 @@ class BlockCache {
     std::uint64_t run_blocks() const;
     // The larger of the RAM cache and a usable storage cache.
     std::uint64_t capacity() const;
-    // Makes a file's stored blocks visible to contains() before its first read.
+    // Lets the storage cache keep a file's blocks. Call it before reading the file.
     void attach(const Json&);
     Bytes read(const Json&, std::uint64_t offset, std::size_t size);
     bool verify(const Json&);

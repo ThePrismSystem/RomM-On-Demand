@@ -48,7 +48,8 @@ The public ABI remains version 1.
 ## Caching and streaming
 
 All supported content types share the same HTTP transport, random-access
-streaming, RAM block cache, request scheduler and progressive downloader.
+streaming, RAM and storage block caches, request scheduler and progressive
+downloader.
 
 Small files can be cached in their entirety. Larger files use the
 existing cache capacity and progressive read-ahead policies.
@@ -61,7 +62,8 @@ when upgrading a version 1 catalog.
 
 Older servers without an accessible firmware endpoint remain usable for
 ROM-backed content. If the server fails to list its firmware, or lists an
-entry the engine cannot place, the games still synchronize without it.
+entry the engine cannot place, the games still synchronize without it. If
+the connection is lost meanwhile, the stored catalog stays as it was.
 
 Save synchronization, save states, screenshots, collections, package
 installation and server-side content management are outside the scope

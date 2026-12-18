@@ -110,6 +110,76 @@ TEST(NativeStreaming, ReadRunsFitInTheCache) {
     EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-7", "8-15", "16-23", "24-31"}));
     EXPECT_LE(w.cache.stats()["cached_bytes"].get<std::size_t>(), 8u);
 }
+namespace {
+// Sends the first `cut` bytes of a response, then waits until `release` is set, then sends the rest
+// or, with `fail`, breaks off.
+struct Trickle {
+    explicit Trickle(std::uint64_t bytes) : size(bytes) {}
+    const std::uint64_t size;
+    std::atomic<std::uint64_t> cut{0};
+    std::atomic_bool fail{false};
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<unsigned> requests{0};
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions& options) {
+                    ++requests;
+                    auto range = h.at("Range").substr(6);
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    for (auto i = start; i <= end; ++i) {
+                        if (cut && i == start + cut) {
+                            options.received(r);
+                            released.wait();
+                            cut = 0;
+                            if (fail.exchange(false))
+                                throw HttpError("Connection lost");
+                        }
+                        r.body.push_back(Wide::at(i));
+                    }
+                    return r;
+                }};
+    RequestScheduler scheduler;
+    BlockCache cache{api, scheduler, 4, 1024, 2, 0};
+    BlockCache::Json file = {{"file_id", 7}, {"filename", "wide.bin"}, {"size_bytes", size}};
+};
+} // namespace
+TEST(NativeStreaming, ReadsBlocksBeforeTheRestOfTheirRequestArrives) {
+    Trickle t(32);
+    t.cut = 10;
+    auto run = std::async(std::launch::async, [&] { return t.cache.fetch_run(t.file, 0, 7, true); });
+    auto read = std::async(std::launch::async, [&] {
+        while (!t.requests)
+            std::this_thread::yield();
+        return t.cache.read(t.file, 4, 4);
+    });
+    auto early = read.wait_for(std::chrono::seconds(3));
+    EXPECT_EQ(t.cache.stats()["cached_blocks"], 2);
+    EXPECT_EQ(t.cache.stats()["pending_blocks"], 6);
+    t.release.set_value();
+    EXPECT_EQ(early, std::future_status::ready);
+    EXPECT_EQ(read.get(), (BlockCache::Bytes{'e', 'f', 'g', 'h'}));
+    EXPECT_EQ(run.get().size(), 32u);
+    EXPECT_EQ(t.requests, 1u);
+    EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
+}
+TEST(NativeStreaming, KeepsTheBlocksThatArrivedBeforeAnError) {
+    Trickle t(32);
+    t.cut = 10;
+    t.fail = true;
+    t.release.set_value();
+    EXPECT_EQ(t.cache.read(t.file, 0, 32).size(), 32u);
+    EXPECT_EQ(t.requests, 2u); // the second one for the six blocks that were missing
+    EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
+    EXPECT_EQ(t.cache.stats()["http_errors"], 1);
+    EXPECT_EQ(t.cache.stats()["pending_blocks"], 0);
+}
 TEST(NativeStreaming, FileStatsCountOnlyThatFilesBytes) {
     Fixture f;
     f.cache.fetch(f.file, 0);
@@ -300,6 +370,49 @@ TEST(NativeProgressive, KeepsItsOrderWhileTheGameReadsDownloadedData) {
     ASSERT_TRUE(wait_idle(d));
     EXPECT_EQ(w.requested()[2], "60-63");
 }
+TEST(NativeProgressive, KeepsItsOrderWhileTheNextBlockIsOnItsWay) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<int> count{0};
+    w.before_response = [&] {
+        if (++count == 2) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 2, 1);
+    d.start(w.file);
+    entered.get_future().wait(); // block 1 is on its way
+    d.notify_read(w.file, 0, 4);
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "56-59");
+}
+TEST(NativeProgressive, ResumesAfterTheNetworkReturns) {
+    Wide w(32);
+    w.cache.max_run_bytes = 4;
+    std::atomic_bool down{true};
+    w.before_response = [&] {
+        if (down)
+            throw HttpError("No network");
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    ASSERT_TRUE(wait_idle(d));
+    down = false;
+    w.cache.read(w.file, 8, 4);
+    d.notify_read(w.file, 8, 4);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "12-15"); // after the failed request and the read
+    EXPECT_EQ(w.cache.stats()["cached_blocks"], 8);
+    auto requests = w.requested().size();
+    d.notify_read(w.file, 8, 4);
+    d.notify_read(w.file, 28, 4);
+    EXPECT_TRUE(d.idle());
+    EXPECT_EQ(w.requested().size(), requests);
+}
 TEST(NativeProgressive, ReportsWhetherAFileIsDownloading) {
     Wide w(64);
     w.cache.max_run_bytes = 4;
@@ -388,7 +501,9 @@ struct TempDir {
 struct Stored {
     explicit Stored(std::uint64_t bytes = 32, std::size_t ram = 1024, std::uint64_t stored = 1024)
         : size(bytes), disk(dir.path, stored, 4),
-          cache{api, scheduler, 4, ram, 1, 0, {}, &disk} {}
+          cache{api, scheduler, 4, ram, 1, 0, {}, &disk} {
+        cache.attach(file);
+    }
     BlockCache::Bytes expected(std::uint64_t offset, std::uint64_t count) const {
         BlockCache::Bytes out;
         for (auto i = offset; i < offset + count; ++i)
@@ -399,6 +514,7 @@ struct Stored {
         std::lock_guard<std::mutex> lock(mutex);
         return ranges;
     }
+    // The block cache of the next run of the app.
     std::unique_ptr<BlockCache> fresh(std::size_t ram = 1024) {
         return std::make_unique<BlockCache>(api, scheduler, 4, ram, 1, 0, HttpOptions{}, &disk);
     }
@@ -419,6 +535,11 @@ struct Stored {
                     auto start = std::stoull(range.substr(0, dash)),
                          end = std::stoull(range.substr(dash + 1));
                     HttpResponse r;
+                    auto wanted = h.find("If-Match");
+                    if (wanted != h.end() && wanted->second != tag) {
+                        r.status = 412;
+                        return r;
+                    }
                     r.status = 206;
                     r.headers["etag"] = tag;
                     r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
@@ -454,9 +575,8 @@ TEST(StoredStreaming, ReadsFromStorageBeforeTheNetwork) {
 }
 TEST(StoredStreaming, RunsSkipBlocksInStorage) {
     Stored s;
-    s.disk.attach(s.file);
-    s.disk.write(7, 2, s.expected(8, 4), true);
-    s.disk.write(7, 3, s.expected(12, 4), true);
+    s.disk.write(7, 2, s.expected(8, 4), s.tag, true);
+    s.disk.write(7, 3, s.expected(12, 4), s.tag, true);
     s.disk.flush();
     EXPECT_EQ(s.cache.read(s.file, 0, 32), s.expected(0, 32));
     EXPECT_EQ(s.requested(), (std::vector<std::string>{"0-7", "16-31"}));
@@ -473,15 +593,43 @@ TEST(StoredStreaming, ReadFallsBackWhenAStoredBlockVanished) {
 }
 TEST(StoredStreaming, ChangedETagDropsStoredData) {
     Stored s;
-    s.disk.attach(s.file);
-    s.disk.set_etag(7, "\"v0\"");
-    s.disk.write(7, 5, s.expected(20, 4), true);
+    s.disk.write(7, 5, s.expected(20, 4), "\"v0\"", true);
     s.disk.flush();
     EXPECT_EQ(s.cache.read(s.file, 0, 4), s.expected(0, 4));
     s.disk.flush();
     EXPECT_FALSE(s.disk.contains(7, 5));
-    EXPECT_TRUE(s.disk.contains(7, 0));
-    EXPECT_EQ(s.disk.etag(7), std::optional<std::string>("\"v1\""));
+    ASSERT_TRUE(s.disk.contains(7, 0));
+    EXPECT_EQ(s.disk.read(7, 0)->tag, s.tag);
+}
+// A file replaced on the server while part of its old version is stored: a game that has read old
+// data gets an error, never the two versions mixed.
+TEST(StoredStreaming, NeverMixesTwoVersionsOfAFile) {
+    Stored s;
+    s.cache.read(s.file, 0, 8);
+    s.disk.flush();
+    s.tag = "\"v2\"";
+    auto next = s.fresh();
+    EXPECT_EQ(next->read(s.file, 0, 4), s.expected(0, 4));
+    EXPECT_THROW(next->read(s.file, 8, 4), StreamError);
+    EXPECT_THROW(next->read(s.file, 0, 4), StreamError);
+    EXPECT_FALSE(s.disk.contains(7, 0));
+    EXPECT_EQ(s.fresh()->read(s.file, 0, 32), s.expected(0, 32));
+}
+TEST(StoredStreaming, KeepsServersApart) {
+    Stored s;
+    s.cache.read(s.file, 0, 32);
+    s.disk.flush();
+    unsigned requests = 0;
+    RomMApi other("https://other.invalid", "test", "test",
+                  [&](const std::string&, const std::map<std::string, std::string>&,
+                      const HttpOptions&) -> HttpResponse {
+                      ++requests;
+                      throw HttpError("No network");
+                  });
+    BlockCache cache{other, s.scheduler, 4, 1024, 1, 0, {}, &s.disk};
+    cache.attach(s.file);
+    EXPECT_THROW(cache.read(s.file, 0, 4), StreamError);
+    EXPECT_EQ(requests, 1u);
 }
 TEST(StoredStreaming, IntegrityMismatchDropsStoredData) {
     Stored s;
@@ -527,9 +675,8 @@ TEST(StoredProgressive, DownloadsAFileThatFitsOnlyInStorage) {
 }
 TEST(StoredProgressive, SkipsBlocksAlreadyInStorage) {
     Stored s(32, 1024, 64);
-    s.disk.attach(s.file);
     for (std::uint64_t b = 0; b < 8; ++b)
-        s.disk.write(7, b, s.expected(b * 4, 4), true);
+        s.disk.write(7, b, s.expected(b * 4, 4), s.tag, true);
     s.disk.flush();
     ProgressiveDownloader d(s.cache, 1, 2);
     d.start(s.file);
@@ -543,4 +690,18 @@ TEST(StoredProgressive, RollsWhenTheFileFitsNeitherCache) {
     d.notify_read(s.file, 0, 4);
     ASSERT_TRUE(wait_idle(d));
     EXPECT_EQ(s.requested(), (std::vector<std::string>{"4-7"}));
+}
+// A file larger than the RAM cache keeps downloading ahead of the game when its blocks can't be
+// stored.
+TEST(StoredProgressive, RollsWhileTheDriveIsFull) {
+    Stored s;
+    DiskCache full(s.dir.path / "full", 1024, 4, [](const fs::path&) { return 0; });
+    BlockCache cache{s.api, s.scheduler, 4, 16, 1, 0, {}, &full};
+    cache.attach(s.file);
+    EXPECT_EQ(cache.capacity(), 16u);
+    ProgressiveDownloader d(cache, 1, 2, true, 64, .25);
+    cache.read(s.file, 12, 4);
+    d.notify_read(s.file, 12, 4);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(s.requested(), (std::vector<std::string>{"12-15", "16-19"}));
 }

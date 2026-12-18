@@ -21,7 +21,8 @@ class RomMApi {
     RomMApi(std::string server, std::string username, const std::string& password,
             Transport transport = {}, bool allow_http = false);
 
-    void authenticate() const;
+    // Checks the credentials by requesting the platform list, and returns it.
+    Json authenticate() const;
     void cancel() noexcept {
         cancelled_.store(true);
     }

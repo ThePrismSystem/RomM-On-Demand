@@ -11,6 +11,26 @@
 #include <ctime>
 #include <cctype>
 namespace romm {
+namespace {
+// Checks the headers of a range response and returns its ETag.
+std::string content_tag(const HttpResponse& r, std::uint64_t start, std::uint64_t end,
+                        std::uint64_t size) {
+    auto header = [&](const char* name) {
+        auto i = r.headers.find(name);
+        return i == r.headers.end() ? std::string() : i->second;
+    };
+    if (header("content-range") != "bytes " + std::to_string(start) + "-" + std::to_string(end) +
+                                       "/" + std::to_string(size))
+        throw StreamError(StreamCode::protocol, "Invalid range response");
+    auto tag = header("etag");
+    auto encoding = header("content-encoding");
+    std::transform(encoding.begin(), encoding.end(), encoding.begin(),
+                   [](unsigned char x) { return std::tolower(x); });
+    if (tag.empty() || tag.rfind("W/", 0) == 0 || (!encoding.empty() && encoding != "identity"))
+        throw StreamError(StreamCode::protocol, "Invalid content headers");
+    return tag;
+}
+} // namespace
 RequestScheduler::RequestScheduler(unsigned f, unsigned b) : capacity_{f, b} {
     if (!f || !b)
         throw std::invalid_argument("Invalid request slots");
@@ -93,11 +113,11 @@ std::uint64_t BlockCache::run_blocks() const {
     return std::max<std::uint64_t>(1, std::min(max_run_bytes, max_size) / block_size);
 }
 std::uint64_t BlockCache::capacity() const {
-    return std::max<std::uint64_t>(max_size, disk_ && disk_->usable() ? disk_->max_bytes : 0);
+    return std::max<std::uint64_t>(max_size, disk_ ? disk_->capacity() : 0);
 }
 void BlockCache::attach(const Json& f) {
     if (disk_)
-        disk_->attach(f);
+        disk_->attach(f, api_.server());
 }
 void BlockCache::insert_locked(Key key, Bytes data) {
     auto n = data.size();
@@ -142,7 +162,6 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
     if (!size || b > (size - 1) / block_size)
         return {};
     limit = std::min(limit, (size - 1) / block_size);
-    attach(f);
     Key key{id, b};
     auto start = b * block_size;
     std::uint64_t last = b, count = 0, end = 0;
@@ -156,10 +175,6 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             pending_.insert({id, k});
         end = std::min(size, (last + 1) * block_size) - 1;
         count = end - start + 1;
-    };
-    auto release = [&] {
-        for (auto k = b; k <= last; ++k)
-            pending_.erase({id, k});
     };
     auto hit = [&]() -> Bytes {
         auto& v = blocks_.at(key);
@@ -189,13 +204,15 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 valid(id);
                 if (blocks_.count(key))
                     return hit();
-                if (!pending_.count(key)) {
+                // The rest of the file has to be the version this block came from.
+                if (!pending_.count(key) &&
+                    etags_.emplace(id, stored->tag).first->second == stored->tag) {
                     ++disk_hits_;
                     ++priority_[bg].disk_hits;
                     ++files_[id].disk_hits;
-                    insert_locked(key, *stored);
+                    insert_locked(key, stored->data);
                     cv_.notify_all();
-                    return std::move(*stored);
+                    return std::move(stored->data);
                 }
             }
         }
@@ -221,11 +238,64 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             ++files_[id].requests;
             files_[id].misses += blocks;
         }
-        auto started = std::chrono::steady_clock::now();
+        const auto started = std::chrono::steady_clock::now();
+        // Both need mutex_.
+        auto finished = [&] {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - started)
+                                     .count();
+            priority_[bg].time_ms += elapsed;
+            files_[id].time_ms += elapsed;
+        };
+        auto next = b; // the first block that hasn't arrived
+        auto failed = [&] {
+            for (; next <= last; ++next)
+                pending_.erase({id, next});
+            ++errors_;
+            ++priority_[bg].errors;
+            ++files_[id].errors;
+            finished();
+            cv_.notify_all();
+        };
+        std::string tag;
+        // Makes every block that has arrived available, so that a read doesn't wait for the rest
+        // of the request.
+        auto publish = [&](const HttpResponse& r) {
+            if (r.status != 206)
+                return;
+            if (tag.empty())
+                tag = content_tag(r, start, end, size);
+            while (next <= last) {
+                const auto from = static_cast<std::size_t>((next - b) * block_size);
+                const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(block_size, count - from));
+                if (r.body.size() < from + n)
+                    return;
+                const auto arrived = next;
+                Bytes block(r.body.begin() + from, r.body.begin() + from + n), stored;
+                if (disk_)
+                    stored = block;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    valid(id);
+                    if (etags_.emplace(id, tag).first->second != tag)
+                        throw StreamError(StreamCode::changed, "ETag changed");
+                    insert_locked({id, arrived}, std::move(block));
+                    pending_.erase({id, arrived});
+                    ++next;
+                    downloaded_ += n;
+                    priority_[bg].bytes += n;
+                    files_[id].bytes += n;
+                    cv_.notify_all();
+                }
+                if (disk_)
+                    disk_->write(id, arrived, std::move(stored), tag, bg);
+            }
+        };
         try {
             auto options = options_;
             options.maximum_response_bytes = static_cast<std::size_t>(count) + 1;
             options.cancelled = [this, c] { return scheduler_.cancelled(c); };
+            options.received = publish;
             HttpResponse r;
             try {
                 r = api_.content_range(id, f.at("filename").get<std::string>(), headers, std::move(options));
@@ -258,77 +328,23 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 }
                 throw StreamError(StreamCode::network, "Transient HTTP status", delay);
             }
-            if (r.status != 206 || r.headers["content-range"] != "bytes " + std::to_string(start) +
-                                                                     "-" + std::to_string(end) +
-                                                                     "/" + std::to_string(size))
+            if (r.status != 206)
                 throw StreamError(StreamCode::protocol, "Invalid range response");
-            auto tag = r.headers["etag"];
-            auto encoding = r.headers["content-encoding"];
-            std::transform(encoding.begin(), encoding.end(), encoding.begin(),
-                           [](unsigned char x) { return std::tolower(x); });
-            if (tag.empty() || tag.rfind("W/", 0) == 0 ||
-                (!encoding.empty() && encoding != "identity"))
-                throw StreamError(StreamCode::protocol, "Invalid content headers");
+            publish(r);
             if (r.body.size() != count)
                 throw StreamError(StreamCode::network, "Incorrect response size");
-            if (disk_)
-                disk_->set_etag(id, tag);
-            std::vector<std::pair<std::uint64_t, Bytes>> stored;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                valid(id);
-                if (etags_.count(id) && etags_.at(id) != tag)
-                    throw StreamError(StreamCode::changed, "ETag changed");
-                etags_[id] = tag;
-                for (auto k = b; k <= last; ++k) {
-                    auto from = (k - b) * block_size;
-                    auto n = std::min<std::uint64_t>(block_size, count - from);
-                    Bytes block(r.body.begin() + from, r.body.begin() + from + n);
-                    if (disk_)
-                        stored.emplace_back(k, block);
-                    insert_locked({id, k}, std::move(block));
-                }
-                downloaded_ += r.body.size();
-                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - started)
-                                   .count();
-                priority_[bg].bytes += r.body.size();
-                files_[id].bytes += r.body.size();
-                priority_[bg].time_ms += elapsed;
-                files_[id].time_ms += elapsed;
-                release();
-                cv_.notify_all();
-            }
-            for (auto& block : stored)
-                disk_->write(id, block.first, std::move(block.second), bg);
+            std::lock_guard<std::mutex> lock(mutex_);
+            finished();
             return std::move(r.body);
         } catch (const StreamError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
-            release();
-            ++errors_;
-            ++priority_[bg].errors;
-            ++files_[id].errors;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - started)
-                                     .count();
-            priority_[bg].time_ms += elapsed;
-            files_[id].time_ms += elapsed;
-            cv_.notify_all();
+            failed();
             if (e.code == StreamCode::changed || e.code == StreamCode::integrity)
                 invalidate(id, e.code);
             throw;
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex_);
-            release();
-            ++errors_;
-            ++priority_[bg].errors;
-            ++files_[id].errors;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - started)
-                                     .count();
-            priority_[bg].time_ms += elapsed;
-            files_[id].time_ms += elapsed;
-            cv_.notify_all();
+            failed();
             throw;
         }
     }
