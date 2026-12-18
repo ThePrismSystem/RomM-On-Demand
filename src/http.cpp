@@ -4,6 +4,7 @@
 
 #include <curl/curl.h>
 #include <algorithm>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -57,7 +58,10 @@ int transfer_progress(void* context, curl_off_t, curl_off_t, curl_off_t, curl_of
 struct ResponseState {
     HttpResponse response;
     std::size_t maximum;
+    CURL* handle;
+    const std::function<void(const HttpResponse&)>& received;
     bool failed = false;
+    std::exception_ptr error;
 };
 
 std::size_t write_body(char* data, std::size_t size, std::size_t count, void* context) noexcept {
@@ -79,10 +83,21 @@ std::size_t write_body(char* data, std::size_t size, std::size_t count, void* co
         const auto* begin = reinterpret_cast<const unsigned char*>(data);
 
         state.response.body.insert(state.response.body.end(), begin, begin + bytes);
+    } catch (...) {
+        state.failed = true;
+        return 0;
+    }
+
+    if (!state.received)
+        return bytes;
+
+    try {
+        curl_easy_getinfo(state.handle, CURLINFO_RESPONSE_CODE, &state.response.status);
+        state.received(state.response);
 
         return bytes;
     } catch (...) {
-        state.failed = true;
+        state.error = std::current_exception();
         return 0;
     }
 }
@@ -223,8 +238,6 @@ HttpResponse HttpClient::get(const std::string& url,
         request_headers.append(entry.first + ": " + entry.second);
     }
 
-    ResponseState state{{}, options.maximum_response_bytes, false};
-
     auto handle = state_->acquire();
     struct Lease {
         State& state;
@@ -234,6 +247,8 @@ HttpResponse HttpClient::get(const std::string& url,
         }
     } lease{*state_, handle};
     curl_easy_reset(handle.get());
+
+    ResponseState state{{}, options.maximum_response_bytes, handle.get(), options.received, false, {}};
 
     auto set = [&](CURLoption option, auto value) {
         if (curl_easy_setopt(handle.get(), option, value) != CURLE_OK)
@@ -281,6 +296,9 @@ HttpResponse HttpClient::get(const std::string& url,
 
     if (result == CURLE_ABORTED_BY_CALLBACK)
         throw HttpCancelled("HTTP request cancelled");
+
+    if (state.error)
+        std::rethrow_exception(state.error);
 
     if (state.failed)
         throw HttpError("HTTP response exceeded limits or could not be stored");

@@ -40,6 +40,7 @@ class VirtualLibrary {
                 throw std::overflow_error("Handle space exhausted");
             h = next_++;
         }
+        cache_.attach(files_.at(id));
         handles_.emplace(h, Handle{id, std::chrono::steady_clock::now(), 0, {}});
         ++active_[id];
         if (id == played_)
@@ -154,9 +155,22 @@ class VirtualLibrary {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_)
             throw std::logic_error("Library closed");
+        if (!files_.count(id))
+            throw std::out_of_range("File not found");
         played_ = id;
         if (active_.count(id))
             download_locked(id);
+    }
+    // The file of the last prefetch call, or 0.
+    uint64_t played() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return played_;
+    }
+    // Continues with the file that was marked in the library this one replaces.
+    void keep_played(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (files_.count(id))
+            played_ = id;
     }
     bool idle() {
         std::lock_guard<std::mutex> lock(mutex_);

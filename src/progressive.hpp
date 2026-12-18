@@ -35,7 +35,6 @@ class ProgressiveDownloader {
                 restart_[id] = {f, last};
             return;
         }
-        cache_.attach(f);
         auto j = std::make_shared<Job>();
         j->file = f;
         j->rolling = size > cache_.capacity();
@@ -70,13 +69,13 @@ class ProgressiveDownloader {
         }
     }
     // Moves the blocks after a read to the front of a whole-file download, unless the block right
-    // after it is already downloaded: then the game is reading data the download already covers.
+    // after it is downloaded or on its way: then the download is ahead of the game already.
     void follow(Job& j, uint64_t last) {
         auto id = j.file.at("file_id").get<uint64_t>();
         auto total = 1 + (j.file.at("size_bytes").get<uint64_t>() - 1) / cache_.block_size;
         auto next = last + 1;
         if (next >= total || j.queue.empty() || j.queue.front() == next ||
-            cache_.contains({id, next}))
+            j.inflight.count(next) || cache_.contains({id, next}))
             return;
         std::stable_sort(j.queue.begin(), j.queue.end(), [&](uint64_t a, uint64_t b) {
             return (a + total - next) % total < (b + total - next) % total;
@@ -212,6 +211,12 @@ class ProgressiveDownloader {
             return;
         if (total <= cache_.capacity()) {
             auto i = jobs_.find(id);
+            // Without a job the download is done, or failed, as when the network was away.
+            if (i == jobs_.end() && last < (total - 1) / cache_.block_size &&
+                !cache_.contains({id, last + 1})) {
+                start_locked(f, last);
+                i = jobs_.find(id);
+            }
             if (i != jobs_.end() && !i->second->stop)
                 follow(*i->second, last);
             return;

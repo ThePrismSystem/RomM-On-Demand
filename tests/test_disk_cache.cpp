@@ -6,6 +6,11 @@
 #include <future>
 #include <random>
 #include <string>
+#include <thread>
+#include <utility>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 using namespace romm;
 namespace fs = std::filesystem;
 namespace {
@@ -13,9 +18,10 @@ using Bytes = DiskCache::Bytes;
 Bytes bytes(const std::string& s) {
     return Bytes(s.begin(), s.end());
 }
-std::string text(const std::optional<Bytes>& b) {
-    return b ? std::string(b->begin(), b->end()) : std::string("<none>");
+std::string text(const std::optional<DiskCache::Block>& b) {
+    return b ? std::string(b->data.begin(), b->data.end()) : std::string("<none>");
 }
+const std::string tag = "\"v1\"";
 class DiskCacheTest : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -44,6 +50,12 @@ class DiskCacheTest : public ::testing::Test {
         cache->attach(file);
         return cache;
     }
+    // Leaves a block of the file in storage, as an earlier run of the app does.
+    void store(const std::string& data, std::uint64_t block = 0) {
+        auto cache = open();
+        cache->write(7, block, bytes(data), tag, false);
+        cache->flush();
+    }
     fs::path dir;
     DiskCache::Json file = {
         {"file_id", 7}, {"size_bytes", 10}, {"updated_at", "2026-01-01T00:00:00"}};
@@ -51,7 +63,7 @@ class DiskCacheTest : public ::testing::Test {
 } // namespace
 TEST_F(DiskCacheTest, StoresAndReadsABlock) {
     auto cache = open();
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_EQ(text(cache->read(7, 0)), "abcd");
@@ -60,27 +72,24 @@ TEST_F(DiskCacheTest, StoresAndReadsABlock) {
 }
 TEST_F(DiskCacheTest, KeepsTheShortLastBlock) {
     auto cache = open();
-    cache->write(7, 2, bytes("ij"), false);
-    cache->write(7, 1, bytes("efg"), false);
+    cache->write(7, 2, bytes("ij"), tag, false);
+    cache->write(7, 1, bytes("efg"), tag, false);
     cache->flush();
     EXPECT_EQ(text(cache->read(7, 2)), "ij");
     EXPECT_FALSE(cache->contains(7, 1));
 }
 TEST_F(DiskCacheTest, SurvivesARestart) {
-    {
-        auto cache = open();
-        cache->set_etag(7, "\"x\"");
-        cache->write(7, 0, bytes("abcd"), false);
-    }
+    store("abcd");
     auto cache = open();
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
-    EXPECT_EQ(text(cache->read(7, 0)), "abcd");
-    EXPECT_EQ(cache->etag(7), std::optional<std::string>("\"x\""));
+    auto block = cache->read(7, 0);
+    EXPECT_EQ(text(block), "abcd");
+    EXPECT_EQ(block->tag, tag);
 }
 TEST_F(DiskCacheTest, DropsDataWhenTheFileChanges) {
     auto cache = open();
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
     auto before = entries();
     ASSERT_EQ(before.size(), 1u);
@@ -93,11 +102,11 @@ TEST_F(DiskCacheTest, DropsDataWhenTheFileChanges) {
 }
 TEST_F(DiskCacheTest, EvictsTheBlockReadLongestAgo) {
     auto cache = open(8);
-    cache->write(7, 0, bytes("abcd"), false);
-    cache->write(7, 1, bytes("efgh"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->write(7, 1, bytes("efgh"), tag, false);
     cache->flush();
     EXPECT_EQ(text(cache->read(7, 0)), "abcd");
-    cache->write(7, 2, bytes("ij"), false);
+    cache->write(7, 2, bytes("ij"), tag, false);
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_FALSE(cache->contains(7, 1));
@@ -107,9 +116,10 @@ TEST_F(DiskCacheTest, EvictsTheBlockReadLongestAgo) {
 TEST_F(DiskCacheTest, RestartKeepsTheSizeLimit) {
     {
         auto cache = open(12);
-        cache->write(7, 0, bytes("abcd"), false);
-        cache->write(7, 1, bytes("efgh"), false);
-        cache->write(7, 2, bytes("ij"), false);
+        cache->write(7, 0, bytes("abcd"), tag, false);
+        cache->write(7, 1, bytes("efgh"), tag, false);
+        cache->write(7, 2, bytes("ij"), tag, false);
+        cache->flush();
     }
     auto cache = open(8);
     cache->flush();
@@ -117,19 +127,20 @@ TEST_F(DiskCacheTest, RestartKeepsTheSizeLimit) {
     std::uint64_t on_disk = 0;
     for (auto& e : fs::recursive_directory_iterator(dir / DiskCache::folder))
         if (e.is_regular_file() && e.path().extension() == ".blk")
-            on_disk += e.file_size();
+            on_disk += e.file_size() - DiskCache::checksum_bytes;
     EXPECT_LE(on_disk, 8u);
 }
 TEST_F(DiskCacheTest, IgnoresHalfWrittenBlocks) {
     fs::path entry;
     {
         auto cache = open();
-        cache->write(7, 0, bytes("abcd"), false);
+        cache->write(7, 0, bytes("abcd"), tag, false);
         cache->flush();
         entry = entries().at(0);
     }
     std::ofstream(entry / "1.blk.tmp") << "efgh";
     std::ofstream(entry / "2.blk") << "i";
+    std::ofstream(entry / "x.blk") << "abcd";
     auto cache = open();
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
@@ -137,10 +148,11 @@ TEST_F(DiskCacheTest, IgnoresHalfWrittenBlocks) {
     EXPECT_FALSE(cache->contains(7, 2));
     EXPECT_FALSE(fs::exists(entry / "1.blk.tmp"));
     EXPECT_FALSE(fs::exists(entry / "2.blk"));
+    EXPECT_FALSE(fs::exists(entry / "x.blk"));
 }
 TEST_F(DiskCacheTest, StopsWritingWhenTheDriveIsNearlyFull) {
     auto cache = open(1024, [](const fs::path&) { return (1ULL << 30) - 1; });
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
     EXPECT_FALSE(cache->contains(7, 0));
     EXPECT_EQ(cache->total_bytes(), 0u);
@@ -151,7 +163,7 @@ TEST_F(DiskCacheTest, UnusableDirectoryDisablesTheCache) {
     DiskCache cache(blocker, 1024, 4);
     cache.attach(file);
     EXPECT_FALSE(cache.usable());
-    cache.write(7, 0, bytes("abcd"), false);
+    cache.write(7, 0, bytes("abcd"), tag, false);
     cache.flush();
     EXPECT_FALSE(cache.contains(7, 0));
     EXPECT_FALSE(cache.read(7, 0).has_value());
@@ -159,45 +171,48 @@ TEST_F(DiskCacheTest, UnusableDirectoryDisablesTheCache) {
 TEST_F(DiskCacheTest, DropsForegroundWritesWhenTheQueueIsFull) {
     std::promise<void> entered, release;
     auto released = release.get_future().share();
-    std::atomic_bool first{true};
+    std::atomic<int> calls{0};
     auto cache = open(
         1024,
         [&](const fs::path&) {
-            if (first.exchange(false)) {
+            if (++calls == 3) { // opening and indexing measure the drive too
                 entered.set_value();
                 released.wait();
             }
             return std::uint64_t{1} << 40;
         },
         4);
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     entered.get_future().wait();
     auto started = std::chrono::steady_clock::now();
-    cache->write(7, 1, bytes("efgh"), false);
+    cache->write(7, 1, bytes("efgh"), tag, false);
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
     release.set_value();
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_FALSE(cache->contains(7, 1));
 }
-TEST_F(DiskCacheTest, SetEtagDropsDataWhenTheTagChanges) {
+TEST_F(DiskCacheTest, DataWithANewTagReplacesWhatIsStored) {
     auto cache = open();
-    cache->set_etag(7, "a");
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), "a", false);
+    cache->write(7, 1, bytes("efgh"), "a", false);
     cache->flush();
-    cache->set_etag(7, "a");
     EXPECT_TRUE(cache->contains(7, 0));
-    cache->set_etag(7, "b");
+    cache->write(7, 1, bytes("EFGH"), "b", false);
     EXPECT_FALSE(cache->contains(7, 0));
-    EXPECT_EQ(cache->etag(7), std::optional<std::string>("b"));
+    cache->flush();
+    auto block = cache->read(7, 1);
+    EXPECT_EQ(text(block), "EFGH");
+    EXPECT_EQ(block->tag, "b");
+    EXPECT_EQ(cache->total_bytes(), 4u);
 }
 TEST_F(DiskCacheTest, RemoveDropsOneFile) {
     auto cache = open();
     auto other = file;
     other["file_id"] = 8;
     cache->attach(other);
-    cache->write(7, 0, bytes("abcd"), false);
-    cache->write(8, 0, bytes("wxyz"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->write(8, 0, bytes("wxyz"), tag, false);
     cache->flush();
     cache->remove(7);
     EXPECT_FALSE(cache->contains(7, 0));
@@ -207,30 +222,27 @@ TEST_F(DiskCacheTest, RemoveDropsOneFile) {
 TEST_F(DiskCacheTest, ClearDeletesOnlyItsOwnFolder) {
     std::ofstream(dir / "keep.txt") << "keep";
     auto cache = open();
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
-    cache->clear();
+    EXPECT_TRUE(cache->clear());
     EXPECT_FALSE(cache->contains(7, 0));
     EXPECT_EQ(cache->total_bytes(), 0u);
     EXPECT_TRUE(fs::exists(dir / "keep.txt"));
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
     EXPECT_TRUE(cache->contains(7, 0));
 }
 TEST_F(DiskCacheTest, EraseDirectoryRemovesTheCacheFolder) {
     std::ofstream(dir / "keep.txt") << "keep";
-    {
-        auto cache = open();
-        cache->write(7, 0, bytes("abcd"), false);
-    }
-    DiskCache::erase_directory(dir);
+    store("abcd");
+    EXPECT_TRUE(DiskCache::erase_directory(dir));
     EXPECT_FALSE(fs::exists(dir / DiskCache::folder));
     EXPECT_TRUE(fs::exists(dir / "keep.txt"));
 }
 TEST_F(DiskCacheTest, KeepsDataWhenOnlyTheCatalogRowWasTouched) {
     file["last_modified"] = "2025-06-01T00:00:00";
     auto cache = open();
-    cache->write(7, 0, bytes("abcd"), false);
+    cache->write(7, 0, bytes("abcd"), tag, false);
     cache->flush();
     auto rescanned = file;
     rescanned["updated_at"] = "2026-03-01T00:00:00";
@@ -241,42 +253,272 @@ TEST_F(DiskCacheTest, KeepsDataWhenOnlyTheCatalogRowWasTouched) {
     cache->attach(replaced);
     EXPECT_FALSE(cache->contains(7, 0));
 }
-// Opening a cache over stored blocks doesn't wait for them to be indexed; a read does.
-TEST_F(DiskCacheTest, OpensWithoutWaitingForTheIndex) {
-    {
-        auto cache = open();
-        cache->write(7, 0, bytes("abcd"), false);
+// A cache whose writer thread waits before it indexes what is stored.
+struct Indexing {
+    explicit Indexing(const fs::path& dir)
+        : cache(dir, 1024, 4, [this](const fs::path&) {
+              if (std::this_thread::get_id() != opener)
+                  released.wait();
+              return ~std::uint64_t{0};
+          }) {}
+    ~Indexing() {
+        finish();
     }
-    std::promise<void> opened;
-    auto ready = opened.get_future().share();
-    std::atomic_bool indexed_before_open{false};
-    DiskCache cache(dir, 1024, 4, {}, 1ULL << 30, 64u << 20, [&] {
-        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
-            indexed_before_open = true;
-    });
-    opened.set_value();
+    void finish() {
+        if (!std::exchange(finished, true))
+            release.set_value();
+    }
+    const std::thread::id opener = std::this_thread::get_id();
+    bool finished = false;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    DiskCache cache;
+};
+TEST_F(DiskCacheTest, ReadsWithoutWaitingForTheIndex) {
+    store("abcd");
+    Indexing indexing(dir);
+    auto& cache = indexing.cache;
     cache.attach(file);
+    EXPECT_TRUE(cache.contains(7, 0));
+    EXPECT_FALSE(cache.contains(7, 1));
     EXPECT_EQ(text(cache.read(7, 0)), "abcd");
-    EXPECT_FALSE(indexed_before_open);
+    EXPECT_EQ(text(cache.read(7, 1)), "<none>");
+    indexing.finish();
+    cache.flush();
+    EXPECT_EQ(text(cache.read(7, 0)), "abcd");
+    EXPECT_EQ(cache.total_bytes(), 4u);
+}
+TEST_F(DiskCacheTest, RemovesAFileWithoutWaitingForTheIndex) {
+    store("abcd");
+    Indexing indexing(dir);
+    auto& cache = indexing.cache;
+    cache.attach(file);
+    cache.remove(7);
+    EXPECT_FALSE(cache.read(7, 0).has_value());
+    cache.write(7, 1, bytes("efgh"), tag, false);
+    indexing.finish();
+    cache.flush();
+    EXPECT_FALSE(cache.contains(7, 0));
+    EXPECT_EQ(text(cache.read(7, 1)), "efgh");
+    EXPECT_EQ(cache.total_bytes(), 4u);
 }
 // A file attached while the index loads still loses the blocks of its older version.
 TEST_F(DiskCacheTest, DropsTheOlderVersionOfAFileAttachedWhileIndexing) {
-    {
-        auto cache = open();
-        cache->write(7, 0, bytes("abcd"), false);
-    }
+    store("abcd");
     auto old = entries();
     ASSERT_EQ(old.size(), 1u);
-    std::promise<void> attached;
-    auto ready = attached.get_future().share();
-    DiskCache cache(dir, 1024, 4, {}, 1ULL << 30, 64u << 20,
-                    [&] { ready.wait_for(std::chrono::seconds(2)); });
-    auto changed = file;
-    changed["updated_at"] = "2026-02-01T00:00:00";
-    cache.attach(changed);
-    attached.set_value();
+    Indexing indexing(dir);
+    auto& cache = indexing.cache;
+    file["updated_at"] = "2026-02-01T00:00:00";
+    cache.attach(file);
+    indexing.finish();
     cache.flush();
     EXPECT_FALSE(cache.read(7, 0).has_value());
     EXPECT_FALSE(fs::exists(old[0]));
     EXPECT_EQ(cache.total_bytes(), 0u);
+}
+TEST_F(DiskCacheTest, ClosingDropsQueuedBlocks) {
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<int> calls{0};
+    auto cache = open(1024, [&](const fs::path&) {
+        if (++calls == 3) { // opening and indexing measure the drive too
+            entered.set_value();
+            released.wait();
+        }
+        return std::uint64_t{1} << 40;
+    });
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->write(7, 1, bytes("efgh"), tag, false);
+    entered.get_future().wait();
+    auto closing = std::async(std::launch::async, [&] { cache.reset(); });
+    EXPECT_EQ(closing.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    release.set_value();
+    closing.get();
+    cache = open();
+    cache->flush();
+    EXPECT_TRUE(cache->contains(7, 0));
+    EXPECT_FALSE(cache->contains(7, 1));
+}
+TEST_F(DiskCacheTest, DoesNotServeADamagedBlock) {
+    store("abcd");
+    auto damaged = entries().at(0) / "0.blk";
+    auto size = fs::file_size(damaged);
+    for (const auto& content : {std::string(size, '\0'), "abcx" + std::string(size - 4, '\0')}) {
+        std::ofstream(damaged, std::ios::binary) << content;
+        auto cache = open();
+        cache->flush();
+        EXPECT_EQ(text(cache->read(7, 0)), "<none>");
+        EXPECT_FALSE(cache->contains(7, 0));
+        EXPECT_FALSE(fs::exists(damaged));
+        EXPECT_EQ(cache->total_bytes(), 0u);
+    }
+}
+TEST_F(DiskCacheTest, ABlockMovedFromAnotherVersionDoesNotMatch) {
+    store("abcd");
+    auto path = entries().at(0) / "0.blk";
+    auto cache = open();
+    cache->write(7, 0, bytes("ABCD"), "\"v2\"", false);
+    cache->flush();
+    fs::path copy = dir / "copy";
+    fs::copy_file(path, copy);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    fs::copy_file(copy, path, fs::copy_options::overwrite_existing);
+    EXPECT_EQ(text(cache->read(7, 0)), "<none>");
+}
+TEST_F(DiskCacheTest, KeepsServersAndFilesWithTheSameNumberApart) {
+    file["full_path"] = "roms/gc/a.iso";
+    file["md5_hash"] = "aaaa";
+    auto use = [&](const DiskCache::Json& f, const std::string& server) {
+        DiskCache cache(dir, 1024, 4);
+        cache.attach(f, server);
+        cache.flush();
+        auto found = text(cache.read(7, 0));
+        cache.write(7, 0, bytes("abcd"), tag, false);
+        cache.flush();
+        return found;
+    };
+    auto renamed = file, replaced = file;
+    renamed["full_path"] = "roms/gc/b.iso";
+    replaced["md5_hash"] = "bbbb";
+    EXPECT_EQ(use(file, "https://a"), "<none>");
+    EXPECT_EQ(use(file, "https://a"), "abcd");
+    EXPECT_EQ(use(file, "https://b"), "<none>");
+    EXPECT_EQ(use(renamed, "https://b"), "<none>");
+    EXPECT_EQ(use(file, "https://b"), "<none>");
+    EXPECT_EQ(use(replaced, "https://b"), "<none>");
+}
+TEST_F(DiskCacheTest, CapacityFollowsTheFreeSpace) {
+    constexpr auto reserve = std::uint64_t{1} << 30;
+    std::atomic<std::uint64_t> free{reserve + 12};
+    auto cache = open(1024, [&](const fs::path&) { return free.load(); });
+    EXPECT_EQ(cache->capacity(), 12u);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    free = reserve - 3;
+    cache->write(7, 1, bytes("efgh"), tag, false);
+    cache->flush();
+    EXPECT_LE(cache->capacity(), 1u);
+    free = ~std::uint64_t{0};
+    cache->write(7, 1, bytes("efgh"), tag, false);
+    cache->flush();
+    EXPECT_EQ(cache->capacity(), 1024u);
+}
+TEST_F(DiskCacheTest, MakesRoomOnAFullDriveWithItsOldestBlocks) {
+    constexpr auto reserve = std::uint64_t{1} << 30;
+    std::atomic<std::uint64_t> free{~std::uint64_t{0}};
+    auto cache = open(1024, [&](const fs::path&) { return free.load(); });
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->write(7, 1, bytes("efgh"), tag, false);
+    cache->flush();
+    free = reserve;
+    cache->write(7, 2, bytes("ij"), tag, false);
+    cache->flush();
+    EXPECT_FALSE(cache->contains(7, 0));
+    EXPECT_TRUE(cache->contains(7, 1));
+    EXPECT_TRUE(cache->contains(7, 2));
+    free = reserve - 100; // more than the cache could give back
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    EXPECT_TRUE(cache->contains(7, 1));
+    EXPECT_FALSE(cache->contains(7, 0));
+}
+#ifndef _WIN32
+TEST_F(DiskCacheTest, HoldsNothingMoreWhileTheDriveRefusesWrites) {
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root may write anywhere";
+    auto cache = open();
+    cache->flush();
+    auto root = dir / DiskCache::folder;
+    fs::permissions(root, fs::perms::owner_read | fs::perms::owner_exec);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    EXPECT_EQ(cache->capacity(), 0u);
+    EXPECT_FALSE(cache->contains(7, 0));
+    fs::permissions(root, fs::perms::owner_all);
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    EXPECT_EQ(cache->capacity(), 1024u);
+    EXPECT_TRUE(cache->contains(7, 0));
+}
+TEST_F(DiskCacheTest, SurvivesAFolderItCannotRead) {
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root may read anything";
+    store("abcd");
+    auto locked = entries().at(0);
+    fs::permissions(locked, fs::perms::none);
+    auto cache = open();
+    cache->flush();
+    EXPECT_FALSE(cache->read(7, 0).has_value());
+    EXPECT_FALSE(cache->clear());
+    std::error_code ignored;
+    for (auto& e : entries())
+        fs::permissions(e, fs::perms::owner_all, ignored);
+    if (fs::exists(locked))
+        fs::permissions(locked, fs::perms::owner_all);
+}
+TEST_F(DiskCacheTest, AnErrorOnItsThreadOnlyTurnsItOff) {
+    auto cache = open(1024, [opener = std::this_thread::get_id()](const fs::path&) -> std::uint64_t {
+        if (std::this_thread::get_id() != opener)
+            throw std::runtime_error("drive removed");
+        return ~std::uint64_t{0};
+    });
+    cache->flush();
+    EXPECT_FALSE(cache->usable());
+    EXPECT_EQ(cache->capacity(), 0u);
+    cache->write(7, 0, bytes("abcd"), tag, true);
+    EXPECT_FALSE(cache->read(7, 0).has_value());
+}
+#endif
+// Random use from several threads; afterwards the index matches the folder.
+TEST_F(DiskCacheTest, StaysConsistentUnderConcurrentUse) {
+    DiskCache cache(dir, 2000, 4);
+    auto version = [](int id, int v) {
+        return DiskCache::Json{{"file_id", id}, {"size_bytes", 400}, {"last_modified", std::to_string(v)}};
+    };
+    for (int id = 1; id <= 4; ++id)
+        cache.attach(version(id, 0));
+    std::atomic<int> wrong{0}, uncleared{0};
+    std::vector<std::thread> threads;
+    for (unsigned n = 0; n < 6; ++n)
+        threads.emplace_back([&, n] {
+            std::mt19937 random(n);
+            for (int i = 0; i < 3000; ++i) {
+                const int id = 1 + random() % 4;
+                const std::uint64_t b = random() % 100;
+                const auto op = random() % 1000;
+                const std::string tag(1, random() % 64 ? 'a' : 'b');
+                if (op < 500) {
+                    cache.write(id, b, Bytes(4, tag[0]), tag, random() % 2);
+                } else if (op < 980) {
+                    auto block = cache.read(id, b);
+                    wrong += block && block->data != Bytes(4, block->tag[0]);
+                } else if (op < 985) {
+                    cache.remove(id);
+                } else if (op < 988) {
+                    uncleared += !cache.clear();
+                } else {
+                    cache.attach(version(id, random() % 3));
+                }
+            }
+        });
+    for (auto& t : threads)
+        t.join();
+    cache.flush();
+    EXPECT_EQ(wrong, 0);
+    EXPECT_EQ(uncleared, 0);
+    std::uint64_t stored = 0, listed = 0;
+    for (auto& e : fs::recursive_directory_iterator(dir))
+        stored += e.is_regular_file() && e.path().extension() == ".blk";
+    for (int id = 1; id <= 4; ++id)
+        for (std::uint64_t b = 0; b < 100; ++b)
+            if (cache.contains(id, b)) {
+                ++listed;
+                EXPECT_TRUE(cache.read(id, b).has_value());
+            }
+    EXPECT_EQ(listed, stored);
+    EXPECT_EQ(cache.total_bytes(), stored * 4);
+    EXPECT_LE(cache.total_bytes(), 2000u);
+    EXPECT_GT(stored, 0u);
 }

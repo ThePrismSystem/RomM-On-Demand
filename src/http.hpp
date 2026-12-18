@@ -23,6 +23,9 @@ struct HttpOptions {
     std::size_t maximum_response_bytes = 32 * 1024 * 1024;
     bool allow_http = false;
     std::function<bool()> cancelled;
+    // Called with the response so far whenever more of its body has arrived. What it throws ends
+    // the request and reaches the caller of get().
+    std::function<void(const HttpResponse&)> received;
 };
 
 class HttpError : public std::runtime_error {
