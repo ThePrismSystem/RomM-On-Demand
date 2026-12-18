@@ -15,6 +15,7 @@ function(romm_kit_add target libromm)
   target_sources(${target} PRIVATE
     "${kit}/RomMEngine.cpp"
     "${kit}/RomMJni.cpp"
+    "${kit}/RomMLaunch.cpp"
     "${kit}/RomMStreamStats.cpp"
   )
   target_include_directories(${target} PRIVATE "${kit}/../../include" "${kit}")

@@ -38,10 +38,22 @@ object RomMManager {
     private const val SCAN_POLL_MS = 500L
     private const val CACHE_SETTLE_MS = 1_000L
     private const val CACHE_RETRY_MS = 5_000L
+    private const val LAUNCH_POLL_MS = 500L
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val cacheApplier = CacheApplier(scope, CACHE_SETTLE_MS, CACHE_RETRY_MS, ::applyCacheSettings)
+
+    private val launchWatcher = LaunchWatcher(
+        scope,
+        LAUNCH_POLL_MS,
+        { RomMNative.launchProgress()?.let(LaunchSample::of) },
+        { prefs.launchSize(it) },
+        { fileId, bytes -> prefs.setLaunchSize(fileId, bytes) },
+    )
+
+    /** Set while a streamed game loads its data after being started; null otherwise. */
+    val launchProgress: StateFlow<LaunchProgress?> = launchWatcher.progress
 
     private val _status = MutableStateFlow<RomMStatus>(RomMStatus.NotConfigured)
     val status: StateFlow<RomMStatus> = _status
@@ -330,10 +342,25 @@ object RomMManager {
 
     fun engineStats(): String? = if (connected) RomMNative.stats() else null
 
+    /** Streams the RomM game that is about to boot, and follows it until it has loaded. */
+    fun startStreaming(path: String) {
+        startTrace(path)
+        val fileId = RomMPaths.fileId(path) ?: return
+        RomMNative.prefetchFile(fileId)
+        launchWatcher.begin(path, fileId)
+    }
+
+    /** The game has stopped. */
+    fun stopStreaming(path: String) {
+        if (RomMPaths.isRomMPath(path) && engineReady) RomMNative.endLaunch()
+        launchWatcher.end(path)
+        stopTrace(path)
+    }
+
     @Volatile private var recordedPath: String? = null
 
     /** Records the session of the RomM game that is starting, if the player turned that on. */
-    fun startTrace(path: String) {
+    private fun startTrace(path: String) {
         if (!prefs.recordTrace) return
         val files = appContext.getExternalFilesDir(null) ?: return
         val result = RomMNative.startTrace(TraceFiles.next(File(files, TraceFiles.FOLDER), System.currentTimeMillis()).path)
@@ -342,7 +369,7 @@ object RomMManager {
     }
 
     /** Ends the recording of the game that has stopped. */
-    fun stopTrace(path: String) {
+    private fun stopTrace(path: String) {
         if (recordedPath != path) return
         recordedPath = null
         RomMNative.stopTrace()

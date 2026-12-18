@@ -93,6 +93,11 @@ class RomMPrefs(context: Context) {
         get() = prefs.getLong(KEY_LAST_CATALOG_SYNC, 0)
         set(value) = prefs.edit().putLong(KEY_LAST_CATALOG_SYNC, value).apply()
 
+    /** How many bytes a game read the last time until it had loaded; null if that isn't known. */
+    fun launchSize(fileId: Long): Long? = prefs.getLong(KEY_LAUNCH_SIZE + fileId, 0).takeIf { it > 0 }
+
+    fun setLaunchSize(fileId: Long, bytes: Long) = prefs.edit().putLong(KEY_LAUNCH_SIZE + fileId, bytes).apply()
+
     private fun key(): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
@@ -137,6 +142,7 @@ class RomMPrefs(context: Context) {
         private const val KEY_STORAGE_GB = "storage_cache_gb"
         private const val KEY_STORAGE_LOCATION = "storage_location"
         private const val KEY_RECORD_TRACE = "record_trace"
+        private const val KEY_LAUNCH_SIZE = "launch_size_"
         private const val KEY_LAST_SYNC = "last_sync"
         private const val KEY_LAST_CATALOG_SYNC = "last_catalog_sync"
     }

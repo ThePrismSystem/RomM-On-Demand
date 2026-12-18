@@ -16,6 +16,7 @@
 
 #include <romm/romm.h>
 
+#include "RomMLaunch.h"
 #include "RomMStreamStats.h"
 
 namespace RomM
@@ -39,15 +40,25 @@ std::optional<std::uint64_t> ParseFileId(std::string_view path);
 // The size of the file at exactly this path, if it is one of the known catalog files.
 std::optional<std::uint64_t> KnownSize(std::string_view path);
 
-// The catalog file of the game that is booting. The streaming stats panel shows this file, and
-// starts afresh with each call.
+// The catalog file of the game that is booting. The streaming stats panel shows this file. The panel
+// and the launch's progress start afresh with each call.
 void SetPlayedFile(std::uint64_t file_id);
+
+// How far the booting game has loaded, and the download speed in bytes per second.
+struct LaunchProgress
+{
+  Launch::State state;
+  double bytes_per_second = 0;
+};
+LaunchProgress LaunchNow();
+void EndLaunch();
 
 // Records the reads, downloads and slow frames to a file until StopTrace.
 romm_result_t StartTrace(const std::string& path);
 void StopTrace();
 
-// The host calls this once per frame of the game. It costs next to nothing without a recording.
+// The host calls this once per frame of the game. It costs next to nothing once the game has
+// loaded, unless the session is being recorded.
 void FrameShown();
 
 // The ids of catalog files opened since the last call, for game-list scan progress.

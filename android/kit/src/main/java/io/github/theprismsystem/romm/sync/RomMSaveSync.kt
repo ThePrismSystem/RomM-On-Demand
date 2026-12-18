@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.fragment.app.FragmentManager
 import io.github.theprismsystem.romm.R
 import io.github.theprismsystem.romm.RomMManager
-import io.github.theprismsystem.romm.RomMNative
 import io.github.theprismsystem.romm.RomMPaths
 import io.github.theprismsystem.romm.sync.SyncStateStore.Companion.savesKey
 import io.github.theprismsystem.romm.sync.SyncStateStore.Companion.stateKey
@@ -149,8 +148,7 @@ object RomMSaveSync {
         val work = RomMManager.scope.async {
             if (RomMPaths.isRomMPath(path)) {
                 if (RomMManager.ensureConnected()) {
-                    RomMManager.startTrace(path)
-                    RomMPaths.fileId(path)?.let { RomMNative.prefetchFile(it) }
+                    RomMManager.startStreaming(path)
                 } else {
                     toast(R.string.romm_stream_unavailable)
                 }
@@ -202,7 +200,7 @@ object RomMSaveSync {
     /** Runs on the emulation thread after the game has stopped; uploads in the background. */
     @JvmStatic
     fun afterExit(path: String) {
-        RomMManager.stopTrace(path)
+        RomMManager.stopStreaming(path)
         RomMManager.scope.launch {
             val target = resolve(path) ?: return@launch
             runCatching { transfers.withLock { push(target) } }

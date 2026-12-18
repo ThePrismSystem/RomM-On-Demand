@@ -199,9 +199,11 @@ if(ROMM_BUILD_TESTS)
     add_executable(
         romm_kit_native_tests
         android/native/RomMEngine.cpp
+        android/native/RomMLaunch.cpp
         android/native/RomMStreamStats.cpp
         android/native/tests/RomMEngineTest.cpp
         android/native/tests/RomMFrameTimerTest.cpp
+        android/native/tests/RomMLaunchTest.cpp
         android/native/tests/RomMStreamStatsTest.cpp
     )
 

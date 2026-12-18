@@ -135,6 +135,12 @@ void StreamStats::Sampled(const FileSample& sample, Clock::time_point at)
   m_sampled_at = at;
 }
 
+double StreamStats::BytesPerSecond() const
+{
+  std::lock_guard lock(m_mutex);
+  return m_bytes_per_second;
+}
+
 std::vector<Line> StreamStats::Lines(Clock::time_point now) const
 {
   std::lock_guard lock(m_mutex);

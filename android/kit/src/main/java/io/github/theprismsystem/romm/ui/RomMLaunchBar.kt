@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package io.github.theprismsystem.romm.ui
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.util.AttributeSet
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import io.github.theprismsystem.romm.LaunchProgress
+import io.github.theprismsystem.romm.R
+import io.github.theprismsystem.romm.RomMManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/** A slim bar over the game's screen while a streamed game loads its data; hidden otherwise. */
+class RomMLaunchBar @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : LinearLayout(context, attrs) {
+    private val label = TextView(context).apply {
+        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+        setTextColor(Color.WHITE)
+        maxLines = 1
+    }
+    private val bar = LinearProgressIndicator(context).apply { max = PROGRESS_MAX }
+    private var watching: Job? = null
+
+    init {
+        orientation = VERTICAL
+        val padding = dp(PADDING_DP)
+        setPadding(padding, padding, padding, padding)
+        background = GradientDrawable().apply {
+            setColor(BACKGROUND)
+            cornerRadius = padding.toFloat()
+        }
+        addView(label)
+        addView(
+            bar,
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(BAR_GAP_DP) }
+        )
+        isVisible = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!RomMManager.isInitialized) return
+        val owner = findViewTreeLifecycleOwner() ?: return
+        watching = owner.lifecycleScope.launch {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                RomMManager.launchProgress.collect { show(it) }
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        watching?.cancel()
+        watching = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun show(progress: LaunchProgress?) {
+        isVisible = progress?.visible == true
+        if (progress == null || !progress.visible) return
+        label.text = text(progress)
+        val fraction = progress.fraction
+        if (bar.isIndeterminate != (fraction == null)) {
+            // The indicator may refuse to become indeterminate while it is on screen.
+            bar.isVisible = false
+            bar.isIndeterminate = fraction == null
+            bar.isVisible = true
+        }
+        if (fraction != null) bar.setProgressCompat((fraction * PROGRESS_MAX).toInt(), true)
+    }
+
+    private fun text(progress: LaunchProgress): String {
+        val loaded = progress.loadedBytes / MIB
+        val expected = progress.expectedBytes
+        val amount =
+            if (expected == null || progress.fraction == null) context.getString(R.string.romm_launch_loaded, loaded)
+            else context.getString(R.string.romm_launch_loaded_of, loaded, expected / MIB)
+        val speed = progress.bytesPerSecond.toFloat() / MIB
+        return if (speed < SLOWEST_SHOWN) amount else context.getString(R.string.romm_launch_speed, amount, speed)
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val PROGRESS_MAX = 1000
+        private const val PADDING_DP = 12
+        private const val BAR_GAP_DP = 6
+        private const val WIDTH_DP = 320
+        private const val MARGIN_DP = 24
+        private const val MIB = 1L shl 20
+        private const val SLOWEST_SHOWN = 0.1f
+        private const val BACKGROUND = 0xCC000000.toInt()
+
+        /** Puts the bar at the bottom of a game's screen. It shows and hides itself. */
+        fun addTo(screen: FrameLayout) {
+            val density = screen.resources.displayMetrics.density
+            val margin = (MARGIN_DP * density).toInt()
+            screen.addView(
+                RomMLaunchBar(screen.context),
+                FrameLayout.LayoutParams(
+                    (WIDTH_DP * density).toInt(),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                ).apply { setMargins(margin, margin, margin, margin) }
+            )
+        }
+    }
+}
