@@ -44,6 +44,41 @@ CREATE TABLE IF NOT EXISTS files (
         ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS firmware_files (
+    file_id INTEGER PRIMARY KEY CHECK (
+        file_id > 4503599627370496
+        AND file_id < 9007199254740992
+    ),
+    platform_id INTEGER NOT NULL,
+    platform_slug TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    file_path TEXT,
+    full_path TEXT NOT NULL,
+    virtual_path TEXT NOT NULL UNIQUE,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+    updated_at TEXT,
+    md5_hash TEXT,
+    sha1_hash TEXT,
+    crc_hash TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_firmware_platform
+    ON firmware_files (platform_slug);
+
+CREATE VIEW IF NOT EXISTS streamable_files AS
+    SELECT files.*, roms.platform_slug
+    FROM files JOIN roms USING (rom_id)
+    WHERE roms.available = 1
+
+    UNION ALL
+
+    SELECT file_id, NULL AS rom_id, filename, file_path,
+           full_path, virtual_path, size_bytes,
+           'firmware' AS category, NULL AS last_modified,
+           updated_at, md5_hash, sha1_hash, crc_hash,
+           NULL AS chd_sha1_hash, platform_slug
+    FROM firmware_files;
+
 CREATE INDEX IF NOT EXISTS idx_roms_platform
     ON roms (platform_slug);
 

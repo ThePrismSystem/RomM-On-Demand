@@ -30,7 +30,8 @@ class Catalog {
     std::optional<std::string> get_info(const std::string& key) const;
 
     void replace(const Json& roms, const Json& files, const std::string& identity,
-                 const std::string& timestamp);
+                 const std::string& timestamp,
+                 const Json& firmware = Json::array());
 
     Json stats() const;
 

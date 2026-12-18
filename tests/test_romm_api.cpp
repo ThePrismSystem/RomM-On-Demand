@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "romm_api.hpp"
+#include "content_id.hpp"
 
 using romm::HttpError;
 using romm::HttpResponse;
@@ -183,4 +184,77 @@ TEST(RomMApi, HTTPSDoesNotEnablePlaintextTransport) {
         true);
 
     EXPECT_NO_THROW(api.authenticate());
+}
+
+
+TEST(RomMApi, DiscoversFirmware) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    EXPECT_EQ(url, "https://example.invalid/api/firmware");
+                    return response(R"([{"id":42,"file_name":"bios.bin"}])");
+                });
+
+    EXPECT_EQ(api.get_firmware().size(), 1u);
+    EXPECT_EQ(api.get_firmware()[0]["id"], 42);
+}
+
+TEST(RomMApi, RejectsInvalidFirmwareResponse) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto&, const auto&, const auto&) {
+                    return response("{}");
+                });
+
+    EXPECT_THROW(api.get_firmware(), romm::HttpProtocolError);
+}
+
+TEST(RomMApi, SeparatesRomAndFirmwareIdentifiers) {
+    RomMApi api("https://example.invalid", "test", "password");
+
+    const auto firmware_id = romm::firmware_file_id(42);
+
+    EXPECT_NE(firmware_id, 42u);
+    EXPECT_EQ(romm::firmware_remote_id(firmware_id), 42u);
+
+    EXPECT_EQ(api.content_url(42, "bios.bin"),
+              "https://example.invalid/api/roms/42/files/content/bios.bin");
+
+    EXPECT_EQ(api.content_url(firmware_id, "BIOS (USA).bin"),
+              "https://example.invalid/api/firmware/42/content/BIOS%20%28USA%29.bin");
+}
+
+TEST(RomMApi, UsesExistingTransportForFirmwareRanges) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto& headers, const auto&) {
+                    EXPECT_EQ(url, "https://example.invalid/api/firmware/42/content/bios.bin");
+                    EXPECT_EQ(headers.at("Range"), "bytes=0-63");
+                    return response(std::string(64, 'x'), 206);
+                });
+
+    auto result = api.content_range(
+        romm::firmware_file_id(42), "bios.bin",
+        {{"Range", "bytes=0-63"}}, {});
+
+    EXPECT_EQ(result.status, 206);
+    EXPECT_EQ(result.body.size(), 64u);
+}
+
+
+TEST(RomMApi, HandlesUnavailableFirmwareEndpoint) {
+    for (long status : {403L, 404L}) {
+        RomMApi api("https://example.invalid", "test", "password",
+            [status](const auto&, const auto&, const auto&) {
+                return response("{}", status);
+            });
+
+        EXPECT_TRUE(api.get_firmware().empty());
+    }
+}
+
+TEST(RomMApi, DoesNotHideFirmwareServerErrors) {
+    RomMApi api("https://example.invalid", "test", "password",
+        [](const auto&, const auto&, const auto&) {
+            return response("{}", 500);
+        });
+
+    EXPECT_THROW(api.get_firmware(), romm::HttpError);
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "progressive.hpp"
 #include "catalog.hpp"
+#include "content_id.hpp"
 namespace romm {
 struct InvalidHandle : std::runtime_error {
     InvalidHandle() : std::runtime_error("Invalid file handle") {}
@@ -71,11 +72,13 @@ class VirtualLibrary {
             if (directories_.count(p.first))
                 throw std::runtime_error("File/directory collision");
     }
-    Json list_files() {
+    Json list_files(bool include_firmware = true) {
         std::lock_guard<std::mutex> lock(mutex_);
         Json result = Json::array();
-        for (const auto& p : paths_)
-            result.push_back(files_.at(p.second));
+        for (const auto& p : paths_) {
+            if (include_firmware || !is_firmware_file_id(p.second))
+                result.push_back(files_.at(p.second));
+        }
         return result;
     }
     uint64_t open_file(uint64_t id) {

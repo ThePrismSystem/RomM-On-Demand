@@ -1,4 +1,6 @@
 #include "catalog_sync.hpp"
+#include "content_id.hpp"
+#include <map>
 #ifdef ROMM_CRYPTO_MBEDTLS
 #include <mbedtls/md.h>
 #else
@@ -59,6 +61,120 @@ static std::string path_for(const Json& r, const Json& f) {
         throw std::runtime_error("Remote path mismatch");
     return path.substr(4);
 }
+static bool supported_rom_file(const Json& file) {
+    if (flag(file, "missing_from_fs"))
+        return false;
+
+    const auto category = optional(file, "category");
+
+    return category.is_null() || category == "game" ||
+           category == "update" || category == "dlc";
+}
+
+static bool safe_segment(const std::string& value) {
+    return !value.empty() && value != "." && value != ".." &&
+           value.find('/') == std::string::npos &&
+           value.find('\\') == std::string::npos &&
+           value.find('\0') == std::string::npos;
+}
+
+static std::string firmware_path(const std::string& platform,
+                                 const std::string& filename,
+                                 const std::string& full_path) {
+    if (!safe_segment(platform) || !safe_segment(filename))
+        throw std::runtime_error("Invalid firmware path segment");
+
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+
+    for (;;) {
+        const auto end = full_path.find('/', start);
+        const auto part = full_path.substr(start, end - start);
+
+        if (!safe_segment(part))
+            throw std::runtime_error("Invalid firmware remote path");
+
+        parts.push_back(part);
+
+        if (end == std::string::npos)
+            break;
+
+        start = end + 1;
+    }
+
+    if (parts.back() != filename)
+        throw std::runtime_error("Firmware filename mismatch");
+
+    std::size_t first = 0;
+
+    if (parts.size() >= 3 &&
+        (parts[0] == "bios" || parts[0] == "firmware") &&
+        parts[1] == platform)
+        first = 2;
+
+    std::string result = "/.firmware/" + platform;
+
+    for (auto i = first; i < parts.size(); ++i)
+        result += "/" + parts[i];
+
+    return result;
+}
+
+static Json discover_firmware(const RomMApi& api) {
+    auto result = Json::array();
+    const auto firmware = api.get_firmware();
+
+    if (firmware.empty())
+        return result;
+
+    const auto platforms = api.get_platforms();
+
+    if (!platforms.is_array())
+        throw std::runtime_error("Invalid firmware platform list");
+
+    std::map<std::uint64_t, std::string> platform_folders;
+
+    for (const auto& platform : platforms) {
+        const auto id = number(platform.at("id")).get<std::uint64_t>();
+        const auto folder = platform.at("fs_slug").get<std::string>();
+
+        if (!safe_segment(folder))
+            throw std::runtime_error("Invalid firmware platform folder");
+
+        platform_folders.emplace(id, folder);
+    }
+
+    for (const auto& file : firmware) {
+        if (flag(file, "missing_from_fs"))
+            continue;
+
+        const auto remote_id = number(file.at("id")).get<std::uint64_t>();
+        const auto platform_id =
+            number(file.at("platform_id")).get<std::uint64_t>();
+
+        const auto& folder = platform_folders.at(platform_id);
+        const auto filename = file.at("file_name").get<std::string>();
+        const auto full_path = file.at("full_path").get<std::string>();
+
+        result.push_back({
+            {"file_id", firmware_file_id(remote_id)},
+            {"platform_id", platform_id},
+            {"platform_slug", folder},
+            {"filename", filename},
+            {"file_path", optional(file, "file_path")},
+            {"full_path", full_path},
+            {"virtual_path", firmware_path(folder, filename, full_path)},
+            {"size_bytes", number(file.at("file_size_bytes"))},
+            {"updated_at", optional(file, "updated_at")},
+            {"md5_hash", optional(file, "md5_hash")},
+            {"sha1_hash", optional(file, "sha1_hash")},
+            {"crc_hash", optional(file, "crc_hash")}
+        });
+    }
+
+    return result;
+}
+
 Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
@@ -95,6 +211,10 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
             for (const auto& f : list) {
                 if (f.at("rom_id") != id)
                     throw std::runtime_error("Invalid file parent");
+
+                if (!supported_rom_file(f))
+                    continue;
+
                 files.push_back({{"file_id", number(f.at("id"))},
                                  {"rom_id", id},
                                  {"filename", f.at("file_name")},
@@ -112,6 +232,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
             }
         },
         page_size);
+    const auto firmware = discover_firmware(api);
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
@@ -121,7 +242,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
 #endif
     std::ostringstream timestamp;
     timestamp << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S+00:00");
-    catalog.replace(roms, files, identity, timestamp.str());
+    catalog.replace(roms, files, identity, timestamp.str(), firmware);
     return catalog.stats();
 }
 } // namespace romm

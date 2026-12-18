@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 #include "catalog_schema.hpp"
+#include "content_id.hpp"
 
 #include <sqlite3.h>
 #include <stdexcept>
@@ -219,6 +220,7 @@ Catalog::~Catalog() {
 
 void Catalog::initialize() {
     std::lock_guard<std::mutex> lock(mutex_);
+    int version = 0;
 
     {
         Statement statement(db_, "PRAGMA user_version");
@@ -226,9 +228,9 @@ void Catalog::initialize() {
         if (!statement.next())
             throw std::runtime_error("Unable to read catalog schema version");
 
-        const auto version = statement.row().at("user_version").get<int>();
+        version = statement.row().at("user_version").get<int>();
 
-        if (version != 0 && version != 1)
+        if (version != 0 && version != 1 && version != 2)
             throw std::runtime_error("Unsupported catalog schema");
     }
 
@@ -236,7 +238,9 @@ void Catalog::initialize() {
 
     try {
         execute(db_, catalog_schema);
-        execute(db_, "PRAGMA user_version = 1");
+        if (version == 1)
+            execute(db_, "DELETE FROM catalog_info WHERE key = 'last_sync'");
+        execute(db_, "PRAGMA user_version = 2");
         execute(db_, "COMMIT");
     } catch (...) {
         sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -275,8 +279,9 @@ std::optional<std::string> Catalog::get_info(const std::string& key) const {
 }
 
 void Catalog::replace(const Json& roms, const Json& files, const std::string& identity,
-                      const std::string& timestamp) {
-    if (!roms.is_array() || !files.is_array() || identity.size() != 64 ||
+                      const std::string& timestamp, const Json& firmware) {
+    if (!roms.is_array() || !files.is_array() || !firmware.is_array() ||
+        identity.size() != 64 ||
         identity.find_first_not_of("0123456789abcdef") != std::string::npos || timestamp.empty())
         throw std::invalid_argument("Invalid catalog replacement metadata");
 
@@ -316,6 +321,7 @@ void Catalog::replace(const Json& roms, const Json& files, const std::string& id
                 throw std::runtime_error("Catalog identity missing");
         }
 
+        execute(db_, "DELETE FROM firmware_files");
         execute(db_, "DELETE FROM files");
         execute(db_, "DELETE FROM roms");
 
@@ -366,6 +372,12 @@ void Catalog::replace(const Json& roms, const Json& files, const std::string& id
                                      "crc_hash",      "chd_sha1_hash"};
 
         for (const auto& file : files) {
+            if (is_firmware_file_id(file.at("file_id").get<std::uint64_t>()))
+                throw std::runtime_error("ROM file identifier collides with firmware namespace");
+
+            if (file.at("virtual_path").get<std::string>().rfind("/.firmware/", 0) == 0)
+                throw std::runtime_error("ROM path collides with firmware namespace");
+
             int index = 1;
 
             for (const auto* field : file_fields)
@@ -373,6 +385,36 @@ void Catalog::replace(const Json& roms, const Json& files, const std::string& id
 
             insert_file.next();
             insert_file.reset();
+        }
+
+        Statement insert_firmware(db_, R"SQL(
+            INSERT INTO firmware_files (
+                file_id, platform_id, platform_slug, filename,
+                file_path, full_path, virtual_path, size_bytes,
+                updated_at, md5_hash, sha1_hash, crc_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        )SQL");
+
+        const char* firmware_fields[] = {
+            "file_id", "platform_id", "platform_slug", "filename",
+            "file_path", "full_path", "virtual_path", "size_bytes",
+            "updated_at", "md5_hash", "sha1_hash", "crc_hash"
+        };
+
+        for (const auto& file : firmware) {
+            if (!is_firmware_file_id(file.at("file_id").get<std::uint64_t>()))
+                throw std::runtime_error("Invalid firmware content identifier");
+
+            if (file.at("virtual_path").get<std::string>().rfind("/.firmware/", 0) != 0)
+                throw std::runtime_error("Invalid firmware virtual path");
+
+            int index = 1;
+
+            for (const auto* field : firmware_fields)
+                insert_firmware.bind_value(index++, file.at(field));
+
+            insert_firmware.next();
+            insert_firmware.reset();
         }
 
         Statement info(db_, R"SQL(
@@ -393,6 +435,7 @@ void Catalog::replace(const Json& roms, const Json& files, const std::string& id
         store("last_sync", timestamp);
         store("rom_count", std::to_string(roms.size()));
         store("file_count", std::to_string(files.size()));
+        store("firmware_count", std::to_string(firmware.size()));
 
         Statement total(db_, R"SQL(
             SELECT COALESCE(SUM(size_bytes), 0) AS total
@@ -421,7 +464,10 @@ Catalog::Json Catalog::stats() const {
             (SELECT COUNT(DISTINCT platform_slug)
                 FROM roms) AS platforms,
             (SELECT COALESCE(SUM(size_bytes), 0)
-                FROM files) AS size_bytes
+                FROM files) AS size_bytes,
+            (SELECT COUNT(*) FROM firmware_files) AS firmware_files,
+            (SELECT COALESCE(SUM(size_bytes), 0)
+                FROM firmware_files) AS firmware_size_bytes
     )SQL");
 
     if (!statement.next())
@@ -434,11 +480,9 @@ Catalog::Json Catalog::list_files(const Platforms& platforms) const {
     std::lock_guard<std::mutex> lock(mutex_);
 
     Statement statement(db_, R"SQL(
-        SELECT files.*, roms.platform_slug
-        FROM files
-        JOIN roms USING (rom_id)
-        WHERE roms.available = 1
-        ORDER BY files.virtual_path
+        SELECT *
+        FROM streamable_files
+        ORDER BY virtual_path
     )SQL");
 
     auto result = Json::array();
@@ -458,11 +502,9 @@ std::optional<Catalog::Json> Catalog::lookup(const std::string& virtual_path,
     std::lock_guard<std::mutex> lock(mutex_);
 
     Statement statement(db_, R"SQL(
-        SELECT files.*, roms.platform_slug
-        FROM files
-        JOIN roms USING (rom_id)
-        WHERE files.virtual_path = ?
-          AND roms.available = 1
+        SELECT *
+        FROM streamable_files
+        WHERE virtual_path = ?
     )SQL");
 
     statement.bind(1, virtual_path);
