@@ -13,6 +13,7 @@ class ProgressiveDownloader {
         std::deque<uint64_t> queue;
         std::set<uint64_t> inflight;
         bool rolling = false, finishing = false;
+        std::optional<uint64_t> noted; // the last window in the recording
     };
     BlockCache& cache_;
     std::mutex mutex_;
@@ -25,6 +26,15 @@ class ProgressiveDownloader {
     uint64_t cursor_ = 0;
     bool have_cursor_ = false;
     std::unique_ptr<StoredBlockLoader> loader_;
+    void note(Trace::Kind kind, uint64_t id, uint64_t block, size_t blocks) {
+        if (auto* t = cache_.trace()) {
+            Trace::Record r;
+            r.kind = kind;
+            r.offset = block * cache_.block_size;
+            r.size = static_cast<uint32_t>(blocks);
+            t->add(r, id, Trace::Clock::now());
+        }
+    }
     void start_locked(const BlockCache::Json& f, uint64_t last) {
         auto id = f.at("file_id").get<uint64_t>();
         auto size = f.at("size_bytes").get<uint64_t>();
@@ -51,6 +61,7 @@ class ProgressiveDownloader {
                 j->queue.push_back(b);
             for (uint64_t b = n; b < tail; ++b)
                 j->queue.push_back(b);
+            note(Trace::Kind::window, id, 0, j->queue.size());
         }
         if (!j->queue.empty())
             jobs_[id] = j;
@@ -68,6 +79,8 @@ class ProgressiveDownloader {
             if (!j.inflight.count(b) && !cache_.contains({id, b}))
                 j.queue.push_back(b);
         }
+        if (std::exchange(j.noted, last) != last)
+            note(Trace::Kind::window, id, last + 1, j.queue.size());
     }
     // Moves the blocks after a read to the front of a whole-file download, unless the block right
     // after it is downloaded or on its way: then the download is ahead of the game already.
@@ -81,6 +94,7 @@ class ProgressiveDownloader {
         std::stable_sort(j.queue.begin(), j.queue.end(), [&](uint64_t a, uint64_t b) {
             return (a + total - next) % total < (b + total - next) % total;
         });
+        note(Trace::Kind::window, id, next, j.queue.size());
     }
     void worker() {
         for (;;) {
@@ -167,6 +181,7 @@ class ProgressiveDownloader {
                     continue;
                 }
                 jobs_.erase(id);
+                note(Trace::Kind::settled, id, 0, 0);
                 auto r = restart_.find(id);
                 if (r != restart_.end()) {
                     auto next = std::move(r->second);

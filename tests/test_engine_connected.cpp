@@ -1,5 +1,6 @@
 // The C API of a connected engine, against a RomM server on a loopback port.
 #include "fake_romm.hpp"
+#include "trace_file.hpp"
 #include <gtest/gtest.h>
 #include <romm/romm.h>
 #include <filesystem>
@@ -226,4 +227,145 @@ TEST_F(ConnectedEngine, ReadsABlockBeforeTheRestOfItsDownload) {
     server.hold_content = false;
     EXPECT_EQ(done, std::future_status::ready);
     EXPECT_EQ(read.get(), FakeRomM::at(2 * 65536 + 5));
+}
+namespace {
+// Plays the first game of the server while recording.
+class RecordedEngine : public ConnectedEngine {
+  protected:
+    void set(const std::string& json) {
+        ASSERT_EQ(romm_engine_set_settings(engine, json.c_str()), ROMM_OK);
+    }
+    void start() {
+        ASSERT_EQ(romm_engine_start_trace(engine, (root / "trace").string().c_str()), ROMM_OK);
+    }
+    TraceFile stop() {
+        EXPECT_EQ(romm_engine_stop_trace(engine), ROMM_OK);
+        return TraceFile(root / "trace");
+    }
+    void play() {
+        ASSERT_EQ(romm_engine_open_file(engine, 101, &handle), ROMM_OK);
+    }
+    void read(std::uint64_t offset, std::size_t size = 16) {
+        std::string data(size, '\0');
+        std::size_t count = 0;
+        ASSERT_EQ(romm_engine_read_at(engine, handle, offset, data.data(), size, &count), ROMM_OK);
+        ASSERT_EQ(count, size);
+    }
+    static std::vector<int> sources(const TraceFile& f) {
+        std::vector<int> out;
+        for (auto& r : f.of(romm::Trace::Kind::read))
+            out.push_back(r.detail);
+        return out;
+    }
+    romm_handle_t handle = 0;
+};
+using Kind = romm::Trace::Kind;
+} // namespace
+TEST_F(RecordedEngine, NotesWhereEachReadCameFrom) {
+    open();
+    set(R"({"cache":{"block_size_mib":0.0625,"disk":{"path":")" + (root / "stored").string() +
+        R"("},"progressive":{"enabled":false}}})");
+    play();
+    start();
+    read(0);
+    read(100);
+    for (int i = 0; i < 5000 && !has(stats(101), R"("disk_cached_bytes":65536)"); ++i)
+        std::this_thread::sleep_for(1ms);
+    auto first = stop();
+    EXPECT_EQ(sources(first), (std::vector<int>{romm::Trace::network, romm::Trace::ram}));
+    EXPECT_EQ(first.of(Kind::storage_write).size(), 1u);
+    ASSERT_EQ(romm_engine_close_file(engine, handle), ROMM_OK);
+
+    open();
+    play();
+    start();
+    read(0);
+    read(65530);
+    read(4000000, 0);
+    auto second = stop();
+    EXPECT_EQ(sources(second),
+              (std::vector<int>{romm::Trace::storage, romm::Trace::ram | romm::Trace::network, 0}));
+    EXPECT_EQ(second.of(Kind::storage_read).size(), 1u);
+    ASSERT_EQ(second.of(Kind::request).size(), 1u);
+    auto request = second.of(Kind::request)[0];
+    EXPECT_EQ(request.offset, 65536u);
+    EXPECT_EQ(request.size, 65536u);
+    EXPECT_EQ(request.detail, 0);
+    EXPECT_LE(request.first, request.duration);
+    auto file = second.of(Kind::file).at(0);
+    EXPECT_EQ(file.size, 101u);
+    EXPECT_EQ(second.of(Kind::file).back().offset, FakeRomM::file_size);
+}
+TEST_F(RecordedEngine, NotesAReadThatWaitedForADownload) {
+    open();
+    set(R"({"cache":{"progressive":{"enabled":false}}})");
+    play();
+    start();
+    server.hold_content = true;
+    auto downloading = std::async(std::launch::async, [&] { read(0); });
+    ASSERT_TRUE(soon([&] { return server.held.load() == 1; }));
+    auto waiting = std::async(std::launch::async, [&] { read(5000); });
+    ASSERT_TRUE(soon([&] { return has(text([&](char* b, size_t n, size_t* r) { return romm_engine_stats(engine, b, n, r); }), R"("pending_waits":1)"); }));
+    server.hold_content = false;
+    downloading.get();
+    waiting.get();
+    auto reads = stop().of(Kind::read);
+    ASSERT_EQ(reads.size(), 2u);
+    for (auto& r : reads)
+        EXPECT_EQ(r.detail, r.offset ? romm::Trace::waited : romm::Trace::network);
+    EXPECT_NE(reads[0].thread, reads[1].thread);
+}
+TEST_F(RecordedEngine, NotesTheBackgroundDownload) {
+    open();
+    ASSERT_EQ(romm_engine_prefetch_file(engine, 101), ROMM_OK);
+    start();
+    play();
+    ASSERT_TRUE(soon([&] { return has(stats(101), R"("downloading":false)"); }));
+    auto f = stop();
+    ASSERT_EQ(f.of(Kind::window).size(), 1u);
+    EXPECT_EQ(f.of(Kind::window)[0].size, 2u);
+    EXPECT_EQ(f.of(Kind::settled).size(), 1u);
+    std::uint64_t bytes = 0;
+    for (auto& r : f.of(Kind::request)) {
+        EXPECT_EQ(r.detail, romm::Trace::background);
+        bytes += r.size;
+    }
+    EXPECT_EQ(bytes, FakeRomM::file_size);
+}
+TEST_F(RecordedEngine, NotesFailuresEvictionsAndSlowFrames) {
+    open();
+    set(R"({"cache":{"max_size_mib":1,"block_size_mib":1,"progressive":{"enabled":false}}})");
+    play();
+    EXPECT_EQ(romm_engine_trace_frame(engine, 50000000), ROMM_OK); // not recording yet
+    start();
+    read(0);
+    read(1 << 20);
+    std::this_thread::sleep_for(50ms); // so that the frame lies within the recording
+    EXPECT_EQ(romm_engine_trace_frame(engine, 50000000), ROMM_OK);
+    auto f = stop();
+    ASSERT_EQ(f.of(Kind::eviction).size(), 1u);
+    EXPECT_EQ(f.of(Kind::eviction)[0].offset, 0u);
+    ASSERT_EQ(f.of(Kind::frame).size(), 1u);
+    EXPECT_EQ(f.of(Kind::frame)[0].duration, 50000u);
+}
+TEST_F(RecordedEngine, HoldsNothingPrivate) {
+    open();
+    const auto stored = (root / "private-folder").string();
+    set(R"({"cache":{"disk":{"path":")" + stored + R"("}}})");
+    play();
+    start();
+    read(0);
+    auto f = stop();
+    EXPECT_EQ(f.header["settings"]["cache"]["disk"]["path"], true);
+    EXPECT_EQ(f.header["settings"]["cache"]["block_size_mib"], 1);
+    for (auto& secret : {std::string("private-folder"), std::string("Game1"), server.address(),
+                         std::string("127.0.0.1")})
+        EXPECT_FALSE(has(f.text, secret)) << secret;
+}
+TEST_F(RecordedEngine, RejectsAPathThatCannotBeWritten) {
+    open();
+    EXPECT_EQ(romm_engine_start_trace(engine, (root / "no" / "trace").string().c_str()),
+              ROMM_ERROR_STORAGE);
+    EXPECT_EQ(romm_engine_start_trace(engine, ""), ROMM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(romm_engine_stop_trace(engine), ROMM_OK);
 }

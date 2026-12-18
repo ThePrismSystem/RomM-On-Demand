@@ -1,5 +1,6 @@
 #pragma once
 #include "romm_api.hpp"
+#include "trace.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -37,9 +38,11 @@ class DiskCache {
     };
     static constexpr const char* folder = "romm-cache-v1";
     static constexpr std::size_t checksum_bytes = 8;
+    static constexpr std::uint64_t reserve_default = 1ULL << 30;
+    static constexpr std::size_t pending_default = 64u << 20;
     DiskCache(std::filesystem::path directory, std::uint64_t max_bytes, std::size_t block_size,
-              FreeSpace free_space = {}, std::uint64_t reserve_bytes = 1ULL << 30,
-              std::size_t max_pending_bytes = 64u << 20);
+              FreeSpace free_space = {}, std::uint64_t reserve_bytes = reserve_default,
+              std::size_t max_pending_bytes = pending_default, Trace* trace = nullptr);
     // Drops the blocks still queued for writing.
     ~DiskCache();
     DiskCache(const DiskCache&) = delete;
@@ -87,6 +90,7 @@ class DiskCache {
     FreeSpace free_space_;
     const std::uint64_t reserve_;
     const std::size_t max_pending_;
+    Trace* const trace_;
     std::atomic_bool usable_{false}, closed_{false};
     std::mutex mutex_;
     std::condition_variable cv_;

@@ -95,6 +95,13 @@ ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_fil
  * wasn't read. Same buffer protocol as romm_engine_stats. */
 ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
                                               char* buffer, size_t capacity, size_t* required);
+/* Records reads, downloads, storage use and the host's slow frames to a file, for finding out where
+ * a game waits. Replaces the file, ends a recording that is running, and stops by itself at
+ * 256 MiB. It holds numbers only: no file names, server address or account. */
+ROMM_API romm_result_t romm_engine_start_trace(romm_engine_t* engine, const char* path);
+ROMM_API romm_result_t romm_engine_stop_trace(romm_engine_t* engine);
+/* Adds a frame that just ended and took too long to the recording. Does nothing without one. */
+ROMM_API romm_result_t romm_engine_trace_frame(romm_engine_t* engine, uint64_t nanoseconds);
 /* Deletes what the storage cache holds: the romm-cache-v1 folder under the cache.disk.path setting,
  * and nothing else there. Works whether or not the engine is connected. Returns ROMM_ERROR_STORAGE
  * when the drive doesn't allow all of it. */
