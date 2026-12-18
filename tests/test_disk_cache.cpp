@@ -340,6 +340,58 @@ TEST_F(DiskCacheTest, ClosingDropsQueuedBlocks) {
     EXPECT_TRUE(cache->contains(7, 0));
     EXPECT_FALSE(cache->contains(7, 1));
 }
+// Deleting a file takes about 30 ms on an SD card under Android, and a game can be thousands.
+TEST_F(DiskCacheTest, DeletingAGameDoesNotHoldUpNewData) {
+    auto left = [&] { // blocks waiting to be deleted
+        int n = 0;
+        for (auto& e : fs::recursive_directory_iterator(dir / DiskCache::folder))
+            n += e.path().extension() == ".blk" && e.path().string().find("trash-") != std::string::npos;
+        return n;
+    };
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<int> calls{0}, left_at_second_write{-1};
+    auto cache = open(1024, [&](const fs::path&) {
+        ++calls;
+        if (calls == 6) { // after opening, indexing and the three blocks below
+            entered.set_value();
+            released.wait();
+        } else if (calls == 7) {
+            left_at_second_write = left();
+        }
+        return std::uint64_t{1} << 40;
+    });
+    for (std::uint64_t b = 0; b < 3; ++b)
+        cache->write(7, b, bytes(b == 2 ? "ij" : "abcd"), tag, false);
+    cache->flush();
+    auto other = file;
+    other["file_id"] = 8;
+    cache->attach(other);
+    cache->write(8, 0, bytes("wxyz"), tag, false);
+    entered.get_future().wait();
+    cache->remove(7);
+    cache->write(8, 1, bytes("WXYZ"), tag, false);
+    release.set_value();
+    cache->flush();
+    EXPECT_GE(left_at_second_write, 2);
+    EXPECT_EQ(left(), 0);
+    EXPECT_TRUE(cache->contains(8, 1));
+    EXPECT_EQ(entries().size(), 1u);
+}
+TEST_F(DiskCacheTest, DeletesWhatItCannotUse) {
+    auto root = dir / DiskCache::folder;
+    auto unreadable = root / "f7-s10-b4-t0123456789abcdef"; // as an earlier version wrote it
+    fs::create_directories(unreadable);
+    fs::create_directories(root / "trash-1" / "x");
+    std::ofstream(unreadable / "0.blk") << "abcd";
+    std::ofstream(root / "stray") << "x";
+    auto cache = open();
+    cache->flush();
+    EXPECT_TRUE(fs::is_empty(root));
+    cache->write(7, 0, bytes("abcd"), tag, false);
+    cache->flush();
+    EXPECT_EQ(text(cache->read(7, 0)), "abcd");
+}
 TEST_F(DiskCacheTest, DoesNotServeADamagedBlock) {
     store("abcd");
     auto damaged = entries().at(0) / "0.blk";

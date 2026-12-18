@@ -328,6 +328,8 @@ void DiskCache::write(std::uint64_t id, std::uint64_t block, Bytes data, const s
 void DiskCache::run() {
     try {
         index();
+        fs::path emptying;
+        fs::directory_iterator files;
         for (;;) {
             Job job{};
             fs::path trash;
@@ -339,21 +341,38 @@ void DiskCache::run() {
                 if (closed_)
                     return;
                 busy_ = true;
-                if (!trash_.empty()) {
-                    trash = std::move(trash_.front());
-                    trash_.pop_front();
-                } else {
+                if (!queue_.empty()) {
                     job = std::move(queue_.front());
                     queue_.pop_front();
                     storing_ = job.id;
                 }
+                if (!trash_.empty())
+                    trash = trash_.front();
             }
-            if (trash.empty())
+            if (!job.data.empty())
                 store(job);
-            else
-                erase(trash);
+            // One file at a time: on an SD card under Android each takes about 30 ms, and new
+            // data shouldn't wait for a whole game. The next index deletes what closing leaves.
+            bool emptied = false;
+            if (!trash.empty()) {
+                std::error_code ec;
+                if (emptying != trash) {
+                    emptying = trash;
+                    files = fs::directory_iterator(trash, ec);
+                }
+                if (files == fs::directory_iterator()) {
+                    fs::remove_all(trash, ec);
+                    emptied = true;
+                } else {
+                    const auto file = files->path();
+                    files.increment(ec);
+                    fs::remove(file, ec);
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                if (emptied)
+                    trash_.pop_front();
                 pending_ -= job.data.size();
                 storing_.reset();
                 busy_ = false;
@@ -380,6 +399,7 @@ void DiskCache::index() {
     };
     std::vector<Found> found;
     std::map<std::uint64_t, std::string> dirs;
+    std::vector<std::string> unusable;
     const auto free = free_space_(root_);
     // The scan needs no lock: nothing is stored until it ends, and what is removed meanwhile is
     // noted in `forgotten_`.
@@ -389,10 +409,11 @@ void DiskCache::index() {
         std::uint64_t id = 0, size = 0, block = 0;
         if (!d.is_directory(ec) || !parse_name(name, id, size, block) || block != block_size_ ||
             dirs.count(id)) {
-            erase(d.path());
+            unusable.push_back(name);
             return !closed_;
         }
         const auto before = found.size();
+        std::vector<fs::path> damaged;
         each_entry(d.path(), [&](const fs::directory_entry& f) {
             if (f.path().filename() == "etag")
                 return true;
@@ -404,13 +425,16 @@ void DiskCache::index() {
             if (data && !unsized && !undated && stored == data + checksum_bytes)
                 found.push_back({{id, b}, data, time});
             else
-                fs::remove(f.path(), ec);
+                damaged.push_back(f.path());
             return !closed_;
         });
-        if (found.size() != before)
-            dirs.emplace(id, name);
-        else
-            erase(d.path());
+        if (found.size() == before) {
+            unusable.push_back(name);
+            return !closed_;
+        }
+        dirs.emplace(id, name);
+        for (const auto& f : damaged)
+            fs::remove(f, ec);
         return !closed_;
     });
     if (closed_)
@@ -421,6 +445,8 @@ void DiskCache::index() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         free_ = free;
+        for (const auto& name : unusable)
+            trash_locked(name);
         for (const auto& d : dirs) {
             auto a = attached_.find(d.first);
             if (forgotten_.count(d.first) || (a != attached_.end() && a->second.dir != d.second))
@@ -492,17 +518,6 @@ void DiskCache::store(const Job& job) {
     }
     if (!kept)
         fs::remove(tmp, ec);
-}
-void DiskCache::erase(const fs::path& path) {
-    std::error_code ec;
-    // One file at a time, so that closing doesn't wait for a whole game. The next index deletes
-    // what is left.
-    each_entry(path, [&](const fs::directory_entry& f) {
-        fs::remove(f.path(), ec);
-        return !closed_;
-    });
-    if (!closed_)
-        fs::remove_all(path, ec);
 }
 void DiskCache::remove(std::uint64_t id) {
     std::lock_guard<std::mutex> lock(mutex_);
