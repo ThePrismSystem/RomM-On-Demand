@@ -1,8 +1,10 @@
 #pragma once
 // A RomM server on a loopback port with one GameCube game (file 101), one PlayStation game (file
 // 102) and a PlayStation BIOS. POSIX sockets; each connection answers one request.
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <list>
@@ -17,6 +19,11 @@
 class FakeRomM {
   public:
     static constexpr std::uint64_t file_size = 2u << 20;
+    // While set, file contents wait after `hold_after` bytes.
+    std::atomic_bool hold_content{false};
+    std::atomic<std::uint64_t> hold_after{0};
+    // Requests that are waiting because of a hold.
+    std::atomic<unsigned> held{0};
     std::atomic_bool drop_firmware{false};
     std::atomic<unsigned> platform_requests{0}, list_requests{0};
 
@@ -43,6 +50,9 @@ class FakeRomM {
     }
     std::string address() const {
         return "127.0.0.1:" + std::to_string(port_);
+    }
+    static char at(std::uint64_t offset) {
+        return static_cast<char>('a' + (offset / 65536 + offset) % 26);
     }
 
   private:
@@ -72,6 +82,14 @@ class FakeRomM {
         }
         return true;
     }
+    void wait(const std::atomic_bool& hold) {
+        if (!hold)
+            return;
+        ++held;
+        while (hold && !closed_)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        --held;
+    }
     static std::string rom(int id, int platform, const std::string& slug) {
         auto name = "Game" + std::to_string(id) + ".iso", size = std::to_string(file_size);
         auto path = "roms/" + slug;
@@ -88,6 +106,23 @@ class FakeRomM {
     void json(int socket, const std::string& body) {
         send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
                          std::to_string(body.size()) + "\r\n\r\n" + body);
+    }
+    void content(int socket, const std::string& request) {
+        auto range = request.find("bytes=");
+        auto start = std::stoull(request.substr(range + 6));
+        auto end = std::stoull(request.substr(request.find('-', range) + 1));
+        std::string body;
+        for (auto i = start; i <= end; ++i)
+            body += at(i);
+        send(socket, "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nETag: \"v1\"\r\n"
+                     "Content-Range: bytes " + std::to_string(start) + "-" + std::to_string(end) +
+                         "/" + std::to_string(file_size) + "\r\nContent-Length: " +
+                         std::to_string(body.size()) + "\r\n\r\n");
+        auto first = std::min<std::size_t>(body.size(), hold_content ? hold_after.load() : body.size());
+        send(socket, body.substr(0, first));
+        if (first < body.size())
+            wait(hold_content);
+        send(socket, body.substr(first));
     }
     void answer(int socket) {
         std::string request;
@@ -120,6 +155,8 @@ class FakeRomM {
                 items += (total++ ? "," : "") + rom(r.first, r.second, r.second == 7 ? "gc" : "psx");
             }
             json(socket, R"({"total":)" + std::to_string(total) + R"(,"items":[)" + items + "]}");
+        } else if (path.find("/files/content/") != std::string::npos) {
+            content(socket, request);
         } else {
             send(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         }

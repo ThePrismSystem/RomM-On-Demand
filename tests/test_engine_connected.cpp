@@ -3,8 +3,11 @@
 #include <gtest/gtest.h>
 #include <romm/romm.h>
 #include <filesystem>
+#include <fstream>
+#include <future>
 #include <random>
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 namespace {
 class ConnectedEngine : public ::testing::Test {
   protected:
@@ -15,6 +18,7 @@ class ConnectedEngine : public ::testing::Test {
         fs::create_directories(root);
     }
     void TearDown() override {
+        server.hold_content = false;
         close();
         std::error_code ignored;
         fs::remove_all(root, ignored);
@@ -23,10 +27,11 @@ class ConnectedEngine : public ::testing::Test {
         romm_engine_destroy(engine);
         engine = nullptr;
     }
-    void open(const char* platforms = nullptr) {
+    void open(const char* platforms = nullptr, const char* settings = "{}") {
         close();
         ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), platforms, &engine), ROMM_OK);
         ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 1), ROMM_OK);
+        ASSERT_EQ(romm_engine_set_settings(engine, settings), ROMM_OK);
         ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK);
     }
     template <class F> std::string text(F call) {
@@ -50,6 +55,11 @@ class ConnectedEngine : public ::testing::Test {
     }
     static bool has(const std::string& text, const std::string& part) {
         return text.find(part) != std::string::npos;
+    }
+    template <class F> static bool soon(F condition) {
+        for (int i = 0; i < 5000 && !condition(); ++i)
+            std::this_thread::sleep_for(1ms);
+        return condition();
     }
     FakeRomM server;
     fs::path root;
@@ -93,4 +103,30 @@ TEST_F(ConnectedEngine, KeepsTheFirmwareWhenItsListIsCutOff) {
     EXPECT_EQ(romm_engine_refresh_catalog(engine, 0, &published), ROMM_ERROR_NETWORK);
     EXPECT_EQ(published, 0);
     EXPECT_TRUE(has(everything(), "scph.bin"));
+}
+// The blocks of a long request can be read as they arrive.
+TEST_F(ConnectedEngine, ReadsABlockBeforeTheRestOfItsRequest) {
+    open(nullptr, R"({"cache":{"block_size_mib":0.0625}})");
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    server.hold_after = 3 * 65536 + 100;
+    server.hold_content = true;
+    auto all = std::async(std::launch::async, [&] {
+        std::string bytes(8 * 65536, '\0');
+        std::size_t count = 0;
+        EXPECT_EQ(romm_engine_read_at(engine, file, 0, bytes.data(), bytes.size(), &count), ROMM_OK);
+        return count;
+    });
+    ASSERT_TRUE(soon([&] { return server.held > 0; }));
+    auto one = std::async(std::launch::async, [&] {
+        char byte = 0;
+        std::size_t count = 0;
+        EXPECT_EQ(romm_engine_read_at(engine, file, 2 * 65536 + 5, &byte, 1, &count), ROMM_OK);
+        return byte;
+    });
+    auto done = one.wait_for(3s);
+    server.hold_content = false;
+    EXPECT_EQ(done, std::future_status::ready);
+    EXPECT_EQ(one.get(), FakeRomM::at(2 * 65536 + 5));
+    EXPECT_EQ(all.get(), 8u * 65536);
 }

@@ -1,7 +1,11 @@
 #include "progressive.hpp"
 #include <gtest/gtest.h>
 #include <atomic>
+#include <functional>
 #include <future>
+#include <mutex>
+#include <string>
+#include <vector>
 using namespace romm;
 namespace {
 using Json = RomMApi::Json;
@@ -35,13 +39,153 @@ struct Fixture {
                  {"size_bytes", 8},
                  {"md5_hash", "e8dc4081b13434b45189a720b77b6818"}};
 };
+// A file of `size` bytes in 4-byte blocks whose server records every requested range.
+struct Wide {
+    explicit Wide(std::uint64_t bytes, std::size_t capacity = 1024)
+        : size(bytes), cache{api, scheduler, 4, capacity, 1, 0} {}
+    static unsigned char at(std::uint64_t i) {
+        return static_cast<unsigned char>('a' + i % 26);
+    }
+    BlockCache::Bytes expected(std::uint64_t offset, std::uint64_t count) const {
+        BlockCache::Bytes out;
+        for (auto i = offset; i < offset + count; ++i)
+            out.push_back(at(i));
+        return out;
+    }
+    std::vector<std::string> requested() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return ranges;
+    }
+    const std::uint64_t size;
+    std::mutex mutex;
+    std::vector<std::string> ranges;
+    std::function<void()> before_response;
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions&) {
+                    auto range = h.at("Range").substr(6);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        ranges.push_back(range);
+                    }
+                    if (before_response)
+                        before_response();
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    for (auto i = start; i <= end; ++i)
+                        r.body.push_back(at(i));
+                    return r;
+                }};
+    RequestScheduler scheduler;
+    BlockCache cache;
+    Json file = {{"file_id", 7}, {"filename", "wide.bin"}, {"size_bytes", size}};
+};
 } // namespace
+TEST(NativeStreaming, ReadFetchesMissingBlocksInOneRequest) {
+    Wide w(32);
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-31"}));
+    EXPECT_EQ(w.cache.stats()["cached_blocks"], 8);
+}
+TEST(NativeStreaming, ReadRequestsOnlyTheBlocksItLacks) {
+    Wide w(32);
+    w.cache.fetch(w.file, 2);
+    EXPECT_EQ(w.cache.read(w.file, 1, 30), w.expected(1, 30));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"8-11", "0-7", "12-31"}));
+}
+TEST(NativeStreaming, ReadSplitsRunsLongerThanTheRunSize) {
+    Wide w(32);
+    w.cache.max_run_bytes = 12;
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-11", "12-23", "24-31"}));
+}
+TEST(NativeStreaming, ReadRunsFitInTheCache) {
+    Wide w(32, 8);
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-7", "8-15", "16-23", "24-31"}));
+    EXPECT_LE(w.cache.stats()["cached_bytes"].get<std::size_t>(), 8u);
+}
+namespace {
+// Sends the first `cut` bytes of a response, then waits until `release` is set, then sends the rest
+// or, with `fail`, breaks off.
+struct Trickle {
+    explicit Trickle(std::uint64_t bytes) : size(bytes) {}
+    const std::uint64_t size;
+    std::atomic<std::uint64_t> cut{0};
+    std::atomic_bool fail{false};
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<unsigned> requests{0};
+    RomMApi api{"https://example.invalid", "test", "test",
+                [this](const std::string&, const std::map<std::string, std::string>& h,
+                       const HttpOptions& options) {
+                    ++requests;
+                    auto range = h.at("Range").substr(6);
+                    auto dash = range.find('-');
+                    auto start = std::stoull(range.substr(0, dash)),
+                         end = std::stoull(range.substr(dash + 1));
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    for (auto i = start; i <= end; ++i) {
+                        if (cut && i == start + cut) {
+                            options.received(r);
+                            released.wait();
+                            cut = 0;
+                            if (fail.exchange(false))
+                                throw HttpError("Connection lost");
+                        }
+                        r.body.push_back(Wide::at(i));
+                    }
+                    return r;
+                }};
+    RequestScheduler scheduler;
+    BlockCache cache{api, scheduler, 4, 1024, 2, 0};
+    BlockCache::Json file = {{"file_id", 7}, {"filename", "wide.bin"}, {"size_bytes", size}};
+};
+} // namespace
+TEST(NativeStreaming, ReadsBlocksBeforeTheRestOfTheirRequestArrives) {
+    Trickle t(32);
+    t.cut = 10;
+    auto run = std::async(std::launch::async, [&] { return t.cache.fetch_run(t.file, 0, 7, true); });
+    auto read = std::async(std::launch::async, [&] {
+        while (!t.requests)
+            std::this_thread::yield();
+        return t.cache.read(t.file, 4, 4);
+    });
+    auto early = read.wait_for(std::chrono::seconds(3));
+    EXPECT_EQ(t.cache.stats()["cached_blocks"], 2);
+    EXPECT_EQ(t.cache.stats()["pending_blocks"], 6);
+    t.release.set_value();
+    EXPECT_EQ(early, std::future_status::ready);
+    EXPECT_EQ(read.get(), (BlockCache::Bytes{'e', 'f', 'g', 'h'}));
+    EXPECT_EQ(run.get().size(), 32u);
+    EXPECT_EQ(t.requests, 1u);
+    EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
+}
+TEST(NativeStreaming, KeepsTheBlocksThatArrivedBeforeAnError) {
+    Trickle t(32);
+    t.cut = 10;
+    t.fail = true;
+    t.release.set_value();
+    EXPECT_EQ(t.cache.read(t.file, 0, 32).size(), 32u);
+    EXPECT_EQ(t.requests, 2u); // the second one for the six blocks that were missing
+    EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
+    EXPECT_EQ(t.cache.stats()["http_errors"], 1);
+    EXPECT_EQ(t.cache.stats()["pending_blocks"], 0);
+}
 TEST(NativeStreaming, CrossBlockReadAndEOF) {
     Fixture f;
     EXPECT_EQ(f.cache.read(f.file, 2, 5), (BlockCache::Bytes{'c', 'd', 'e', 'f', 'g'}));
     EXPECT_EQ(f.cache.read(f.file, 7, 8), (BlockCache::Bytes{'h'}));
     EXPECT_TRUE(f.cache.read(f.file, 8, 1).empty());
-    EXPECT_EQ(f.requests.load(), 2u);
+    EXPECT_EQ(f.requests.load(), 1u);
     EXPECT_TRUE(f.cache.verify(f.file));
 }
 TEST(NativeStreaming, CacheHit) {
@@ -118,7 +262,7 @@ TEST(NativeProgressive, DownloadsCompleteFile) {
     ProgressiveDownloader d(f.cache, 1, 2);
     d.start(f.file);
     ASSERT_TRUE(wait_idle(d));
-    EXPECT_EQ(f.requests.load(), 2u);
+    EXPECT_EQ(f.requests.load(), 1u);
     EXPECT_TRUE(f.cache.verify(f.file));
     EXPECT_EQ(f.cache.priority_stats()["background"]["downloaded_bytes"], 8);
 }
@@ -142,6 +286,16 @@ TEST(NativeProgressive, DisabledReadAhead) {
     d.start(f.file, 0);
     EXPECT_TRUE(d.idle());
     EXPECT_EQ(f.requests.load(), 0u);
+}
+TEST(NativeProgressive, DownloadsRunsOfBlocks) {
+    Wide w(32);
+    w.cache.max_run_bytes = 16;
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    ASSERT_TRUE(wait_idle(d));
+    // The first and last blocks come first, then the rest in runs of up to 16 bytes.
+    EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-3", "28-31", "4-19", "20-27"}));
+    EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
 }
 TEST(NativeProgressive, ShutdownPreventsNewJobs) {
     Fixture f;

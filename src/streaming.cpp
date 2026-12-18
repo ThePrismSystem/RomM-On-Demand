@@ -10,6 +10,26 @@
 #include <ctime>
 #include <cctype>
 namespace romm {
+namespace {
+// Checks the headers of a range response and returns its ETag.
+std::string content_tag(const HttpResponse& r, std::uint64_t start, std::uint64_t end,
+                        std::uint64_t size) {
+    auto header = [&](const char* name) {
+        auto i = r.headers.find(name);
+        return i == r.headers.end() ? std::string() : i->second;
+    };
+    if (header("content-range") != "bytes " + std::to_string(start) + "-" + std::to_string(end) +
+                                       "/" + std::to_string(size))
+        throw StreamError(StreamCode::protocol, "Invalid range response");
+    auto tag = header("etag");
+    auto encoding = header("content-encoding");
+    std::transform(encoding.begin(), encoding.end(), encoding.begin(),
+                   [](unsigned char x) { return std::tolower(x); });
+    if (tag.empty() || tag.rfind("W/", 0) == 0 || (!encoding.empty() && encoding != "identity"))
+        throw StreamError(StreamCode::protocol, "Invalid content headers");
+    return tag;
+}
+} // namespace
 RequestScheduler::RequestScheduler(unsigned f, unsigned b) : capacity_{f, b} {
     if (!f || !b)
         throw std::invalid_argument("Invalid request slots");
@@ -83,9 +103,35 @@ void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
 }
 BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
                                     const std::atomic_bool* c) {
+    return fetch_run(f, b, b, bg, c);
+}
+std::uint64_t BlockCache::run_blocks() const {
+    return std::max<std::uint64_t>(1, std::min(max_run_bytes, max_size) / block_size);
+}
+void BlockCache::insert_locked(Key key, Bytes data) {
+    auto n = data.size();
+    while (bytes_ > max_size - n) {
+        auto old = lru_.front();
+        bytes_ -= blocks_.at(old).first.size();
+        blocks_.erase(old);
+        lru_.pop_front();
+        ++evictions_;
+    }
+    lru_.push_back(key);
+    try {
+        blocks_.emplace(key, std::make_pair(std::move(data), std::prev(lru_.end())));
+    } catch (...) {
+        lru_.pop_back();
+        throw;
+    }
+    bytes_ += n;
+}
+BlockCache::Bytes BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uint64_t last, bool bg,
+                                        const std::atomic_bool* c) {
+    last = std::max(b, std::min(last, b + run_blocks() - 1));
     for (unsigned i = 0;; ++i) {
         try {
-            return once(f, b, bg, c);
+            return once(f, b, last, bg, c);
         } catch (const StreamError& e) {
             if (e.code != StreamCode::network || i + 1 >= attempts_)
                 throw;
@@ -99,15 +145,25 @@ BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
         }
     }
 }
-BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
+BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t limit, bool bg,
                                    const std::atomic_bool* c) {
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     if (!size || b > (size - 1) / block_size)
         return {};
+    limit = std::min(limit, (size - 1) / block_size);
     Key key{id, b};
     auto start = b * block_size;
-    auto count = std::min<std::uint64_t>(block_size, size - start);
-    auto end = start + count - 1;
+    std::uint64_t last = b, count = 0, end = 0;
+    // The blocks this request downloads: `b` and the missing blocks right after it.
+    auto claim = [&] {
+        last = b;
+        while (last < limit && !blocks_.count({id, last + 1}) && !pending_.count({id, last + 1}))
+            ++last;
+        for (auto k = b; k <= last; ++k)
+            pending_.insert({id, k});
+        end = std::min(size, (last + 1) * block_size) - 1;
+        count = end - start + 1;
+    };
     auto hit = [&]() -> Bytes {
         auto& v = blocks_.at(key);
         lru_.splice(lru_.end(), lru_, v.second);
@@ -131,8 +187,7 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
                 return hit();
         }
         RequestScheduler::Slot slot(scheduler_, bg, c);
-        std::map<std::string, std::string> headers{
-            {"Range", "bytes=" + std::to_string(start) + "-" + std::to_string(end)}};
+        std::map<std::string, std::string> headers;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             valid(id);
@@ -143,19 +198,67 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
             if (etags_.count(id))
                 headers["If-Match"] = etags_.at(id);
             files_.try_emplace(id);
-            pending_.insert(key);
-            ++misses_;
+            claim();
+            headers["Range"] = "bytes=" + std::to_string(start) + "-" + std::to_string(end);
+            auto blocks = last - b + 1;
+            misses_ += blocks;
             ++requests_;
-            ++priority_[bg].misses;
+            priority_[bg].misses += blocks;
             ++priority_[bg].requests;
             ++files_[id].requests;
-            ++files_[id].misses;
+            files_[id].misses += blocks;
         }
-        auto started = std::chrono::steady_clock::now();
+        const auto started = std::chrono::steady_clock::now();
+        // Both need mutex_.
+        auto finished = [&] {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - started)
+                                     .count();
+            priority_[bg].time_ms += elapsed;
+            files_[id].time_ms += elapsed;
+        };
+        auto next = b; // the first block that hasn't arrived
+        auto failed = [&] {
+            for (; next <= last; ++next)
+                pending_.erase({id, next});
+            ++errors_;
+            ++priority_[bg].errors;
+            ++files_[id].errors;
+            finished();
+            cv_.notify_all();
+        };
+        std::string tag;
+        // Makes every block that has arrived available, so that a read doesn't wait for the rest
+        // of the request.
+        auto publish = [&](const HttpResponse& r) {
+            if (r.status != 206)
+                return;
+            if (tag.empty())
+                tag = content_tag(r, start, end, size);
+            while (next <= last) {
+                const auto from = static_cast<std::size_t>((next - b) * block_size);
+                const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(block_size, count - from));
+                if (r.body.size() < from + n)
+                    return;
+                Bytes block(r.body.begin() + from, r.body.begin() + from + n);
+                std::lock_guard<std::mutex> lock(mutex_);
+                valid(id);
+                if (etags_.emplace(id, tag).first->second != tag)
+                    throw StreamError(StreamCode::changed, "ETag changed");
+                insert_locked({id, next}, std::move(block));
+                pending_.erase({id, next});
+                ++next;
+                downloaded_ += n;
+                priority_[bg].bytes += n;
+                files_[id].bytes += n;
+                cv_.notify_all();
+            }
+        };
         try {
             auto options = options_;
             options.maximum_response_bytes = static_cast<std::size_t>(count) + 1;
             options.cancelled = [this, c] { return scheduler_.cancelled(c); };
+            options.received = publish;
             HttpResponse r;
             try {
                 r = api_.content_range(id, f.at("filename").get<std::string>(), headers, std::move(options));
@@ -188,77 +291,23 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
                 }
                 throw StreamError(StreamCode::network, "Transient HTTP status", delay);
             }
-            if (r.status != 206 || r.headers["content-range"] != "bytes " + std::to_string(start) +
-                                                                     "-" + std::to_string(end) +
-                                                                     "/" + std::to_string(size))
+            if (r.status != 206)
                 throw StreamError(StreamCode::protocol, "Invalid range response");
-            auto tag = r.headers["etag"];
-            auto encoding = r.headers["content-encoding"];
-            std::transform(encoding.begin(), encoding.end(), encoding.begin(),
-                           [](unsigned char x) { return std::tolower(x); });
-            if (tag.empty() || tag.rfind("W/", 0) == 0 ||
-                (!encoding.empty() && encoding != "identity"))
-                throw StreamError(StreamCode::protocol, "Invalid content headers");
+            publish(r);
             if (r.body.size() != count)
                 throw StreamError(StreamCode::network, "Incorrect response size");
             std::lock_guard<std::mutex> lock(mutex_);
-            valid(id);
-            if (etags_.count(id) && etags_.at(id) != tag)
-                throw StreamError(StreamCode::changed, "ETag changed");
-            etags_[id] = tag;
-            while (bytes_ > max_size - r.body.size()) {
-                auto k = lru_.front();
-                bytes_ -= blocks_.at(k).first.size();
-                blocks_.erase(k);
-                lru_.pop_front();
-                ++evictions_;
-            }
-            lru_.push_back(key);
-            try {
-                blocks_.emplace(key, std::make_pair(r.body, std::prev(lru_.end())));
-            } catch (...) {
-                lru_.pop_back();
-                throw;
-            }
-            bytes_ += r.body.size();
-            downloaded_ += r.body.size();
-            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - started)
-                               .count();
-            priority_[bg].bytes += r.body.size();
-            files_[id].bytes += r.body.size();
-            priority_[bg].time_ms += elapsed;
-            files_[id].time_ms += elapsed;
-            pending_.erase(key);
-            cv_.notify_all();
+            finished();
             return std::move(r.body);
         } catch (const StreamError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
-            pending_.erase(key);
-            ++errors_;
-            ++priority_[bg].errors;
-            ++files_[id].errors;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - started)
-                                     .count();
-            priority_[bg].time_ms += elapsed;
-            files_[id].time_ms += elapsed;
-            cv_.notify_all();
+            failed();
             if (e.code == StreamCode::changed || e.code == StreamCode::integrity)
                 invalidate(id, e.code);
             throw;
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex_);
-            pending_.erase(key);
-            ++errors_;
-            ++priority_[bg].errors;
-            ++files_[id].errors;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - started)
-                                     .count();
-            priority_[bg].time_ms += elapsed;
-            files_[id].time_ms += elapsed;
-            cv_.notify_all();
+            failed();
             throw;
         }
     }
@@ -270,9 +319,11 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
         return out;
     size = std::min<std::uint64_t>(size, total - offset);
     out.reserve(size);
+    const auto last = (offset + size - 1) / block_size;
     while (size) {
-        auto b = fetch(f, offset / block_size);
-        auto pos = offset % block_size;
+        auto first = offset / block_size;
+        auto b = fetch_run(f, first, last);
+        auto pos = offset - first * block_size;
         if (pos >= b.size())
             throw StreamError(StreamCode::protocol, "Missing block bytes");
         auto n = std::min(size, b.size() - static_cast<std::size_t>(pos));
