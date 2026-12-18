@@ -102,7 +102,7 @@ class DiskCache {
     std::deque<Job> queue_;
     std::size_t pending_ = 0;
     std::optional<std::uint64_t> storing_; // the file being written, unless it was removed since
-    std::deque<std::filesystem::path> trash_;
+    std::deque<std::filesystem::path> trash_; // deleted one file at a time, between writes
     std::uint64_t trashed_ = 0;
     std::thread writer_;
     std::filesystem::path block_path(const std::string& dir, std::uint64_t block) const;
@@ -110,7 +110,6 @@ class DiskCache {
     void run();
     void index();
     void store(const Job& job);
-    void erase(const std::filesystem::path& path);
     void add_locked(Key key, std::uint64_t size);
     void drop_locked(Key key);
     // Takes at least `bytes` of the blocks read longest ago out of the index; returns their files.
