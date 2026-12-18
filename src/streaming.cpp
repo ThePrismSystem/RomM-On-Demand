@@ -73,7 +73,7 @@ void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
     invalid_[id] = code;
     for (auto i = blocks_.begin(); i != blocks_.end();) {
         if (i->first.first == id) {
-            bytes_ -= i->second.first.size();
+            bytes_ -= i->second.first->size();
             lru_.erase(i->second.second);
             i = blocks_.erase(i);
         } else
@@ -81,7 +81,7 @@ void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
     }
     cv_.notify_all();
 }
-BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
+BlockCache::Block BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
                                     const std::atomic_bool* c) {
     for (unsigned i = 0;; ++i) {
         try {
@@ -99,16 +99,16 @@ BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
         }
     }
 }
-BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
+BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, bool bg,
                                    const std::atomic_bool* c) {
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     if (!size || b > (size - 1) / block_size)
-        return {};
+        return std::make_shared<const Bytes>();
     Key key{id, b};
     auto start = b * block_size;
     auto count = std::min<std::uint64_t>(block_size, size - start);
     auto end = start + count - 1;
-    auto hit = [&]() -> Bytes {
+    auto hit = [&] {
         auto& v = blocks_.at(key);
         lru_.splice(lru_.end(), lru_, v.second);
         ++hits_;
@@ -201,37 +201,38 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, bool bg,
                 throw StreamError(StreamCode::protocol, "Invalid content headers");
             if (r.body.size() != count)
                 throw StreamError(StreamCode::network, "Incorrect response size");
+            auto block = std::make_shared<const Bytes>(std::move(r.body));
             std::lock_guard<std::mutex> lock(mutex_);
             valid(id);
             if (etags_.count(id) && etags_.at(id) != tag)
                 throw StreamError(StreamCode::changed, "ETag changed");
             etags_[id] = tag;
-            while (bytes_ > max_size - r.body.size()) {
+            while (bytes_ > max_size - block->size()) {
                 auto k = lru_.front();
-                bytes_ -= blocks_.at(k).first.size();
+                bytes_ -= blocks_.at(k).first->size();
                 blocks_.erase(k);
                 lru_.pop_front();
                 ++evictions_;
             }
             lru_.push_back(key);
             try {
-                blocks_.emplace(key, std::make_pair(r.body, std::prev(lru_.end())));
+                blocks_.emplace(key, std::make_pair(block, std::prev(lru_.end())));
             } catch (...) {
                 lru_.pop_back();
                 throw;
             }
-            bytes_ += r.body.size();
-            downloaded_ += r.body.size();
+            bytes_ += block->size();
+            downloaded_ += block->size();
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - started)
                                .count();
-            priority_[bg].bytes += r.body.size();
-            files_[id].bytes += r.body.size();
+            priority_[bg].bytes += block->size();
+            files_[id].bytes += block->size();
             priority_[bg].time_ms += elapsed;
             files_[id].time_ms += elapsed;
             pending_.erase(key);
             cv_.notify_all();
-            return std::move(r.body);
+            return block;
         } catch (const StreamError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
             pending_.erase(key);
@@ -273,10 +274,10 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
     while (size) {
         auto b = fetch(f, offset / block_size);
         auto pos = offset % block_size;
-        if (pos >= b.size())
+        if (pos >= b->size())
             throw StreamError(StreamCode::protocol, "Missing block bytes");
-        auto n = std::min(size, b.size() - static_cast<std::size_t>(pos));
-        out.insert(out.end(), b.data() + pos, b.data() + pos + n);
+        auto n = std::min(size, b->size() - static_cast<std::size_t>(pos));
+        out.insert(out.end(), b->data() + pos, b->data() + pos + n);
         offset += n;
         size -= n;
     }
@@ -338,9 +339,14 @@ BlockCache::Json BlockCache::snapshot() {
 }
 
 bool BlockCache::verify(const Json& f) {
-    std::lock_guard<std::mutex> lock(mutex_);
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
-    valid(id);
+    // Holds the lock only to look a block up: hashing a whole game takes seconds.
+    auto find = [&](std::uint64_t b) -> Block {
+        std::lock_guard<std::mutex> lock(mutex_);
+        valid(id);
+        auto i = blocks_.find({id, b});
+        return i == blocks_.end() ? nullptr : i->second.first;
+    };
 #ifdef ROMM_CRYPTO_MBEDTLS
     crypto::Md5 ctx;
 #else
@@ -349,14 +355,13 @@ bool BlockCache::verify(const Json& f) {
         throw StreamError(StreamCode::integrity, "MD5 initialization failed");
 #endif
     for (std::uint64_t i = 0; i < size / block_size + (size % block_size != 0); ++i) {
-        auto it = blocks_.find({id, i});
-        if (it == blocks_.end())
+        auto b = find(i);
+        if (!b)
             return false;
-        auto& b = it->second.first;
 #ifdef ROMM_CRYPTO_MBEDTLS
-        if (!ctx.update(b.data(), b.size()))
+        if (!ctx.update(b->data(), b->size()))
 #else
-        if (EVP_DigestUpdate(ctx.get(), b.data(), b.size()) != 1)
+        if (EVP_DigestUpdate(ctx.get(), b->data(), b->size()) != 1)
 #endif
             throw StreamError(StreamCode::integrity, "MD5 update failed");
     }
@@ -383,6 +388,7 @@ bool BlockCache::verify(const Json& f) {
         actual += "0123456789abcdef"[digest[i] & 15];
     }
     if (actual != expected) {
+        std::lock_guard<std::mutex> lock(mutex_);
         invalidate(id, StreamCode::integrity);
         throw StreamError(StreamCode::integrity, "MD5 mismatch");
     }
