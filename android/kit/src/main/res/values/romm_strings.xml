@@ -77,4 +77,7 @@
     <string name="romm_save_conflict">RomM has a different save for this game. Playing the device\'s save; RomM keeps its copy in the save history.</string>
     <string name="romm_save_conflict_kept_both">Saves changed both here and on RomM. Uploaded this device\'s save; the other one is still in RomM\'s save history.</string>
     <string name="romm_sync_failed">Couldn\'t sync saves with RomM. They\'ll upload next time.</string>
+    <string name="romm_streaming_stats">Show RomM Streaming Stats</string>
+    <string name="romm_streaming_stats_description">Shows, for a game streamed from RomM, how much of it is in memory and in the storage cache, the download speed, and when the game waits on the network.</string>
+    <string name="romm_saves_menu_description">Choose which RomM save to put on this device</string>
 </resources>
