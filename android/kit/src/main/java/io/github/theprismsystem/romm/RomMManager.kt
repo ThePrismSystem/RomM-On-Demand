@@ -12,7 +12,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -305,22 +304,14 @@ object RomMManager {
     fun cacheSettingsChanged() = cacheApplier.changed()
 
     /**
-     * Gives the engine the cache settings; false while a game is reading from RomM. Settings it
-     * can't apply leave it disconnected, so it connects again with them; a newer change to the
-     * settings must not cancel that halfway.
+     * Gives the engine the cache settings; false while a game is reading from RomM. It keeps its
+     * previous settings when it can't use these.
      */
-    private suspend fun applyCacheSettings(): Boolean = withContext(NonCancellable + Dispatchers.IO) {
-        val result = engineLock.withLock {
-            if (!connected) return@withLock RomMNative.OK // connecting applies them
-            applyEngineSettings().also {
-                if (it != RomMNative.OK && it != RomMNative.ERROR_INVALID_STATE) {
-                    RomMNative.disconnect()
-                    connected = false
-                }
-            }
+    private suspend fun applyCacheSettings(): Boolean = withContext(Dispatchers.IO) {
+        engineLock.withLock {
+            // Connecting applies them otherwise.
+            !connected || applyEngineSettings() != RomMNative.ERROR_INVALID_STATE
         }
-        if (result != RomMNative.OK && result != RomMNative.ERROR_INVALID_STATE) connect()
-        result != RomMNative.ERROR_INVALID_STATE
     }
 
     /** Deletes the storage cache; blocking. */
