@@ -48,6 +48,9 @@ Settings default_settings() {
 
 namespace {
 
+// Each is a thread or a connection; more than the HTTP client's 32 connections only wait.
+constexpr double maximum_requests = 256;
+
 bool finite_number(const Settings& value) {
     return value.is_number() && std::isfinite(value.get<double>());
 }
@@ -133,6 +136,10 @@ Settings normalize_settings(const Settings& values) {
     // Version 1.2.0 and older only read whole numbers of mebibytes, written without a fraction.
     if (block_size_bytes(result) % 1048576 == 0)
         result["cache"]["block_size_mib"] = block_size_bytes(result) / 1048576;
+
+    for (const auto* key : {"background_workers", "foreground_slots"})
+        if (cache.at(key).get<double>() > maximum_requests)
+            throw std::invalid_argument("Too many parallel requests: " + std::string(key));
 
     const auto& disk = cache.at("disk");
 

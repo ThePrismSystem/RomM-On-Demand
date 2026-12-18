@@ -107,6 +107,13 @@ TEST(SettingsValidation, WritesWholeBlockSizesWithoutAFraction) {
     EXPECT_EQ(dump(1.5), "1.5");
 }
 
+TEST(SettingsValidation, LimitsParallelRequests) {
+    for (const auto* key : {"background_workers", "foreground_slots"}) {
+        EXPECT_NO_THROW(normalize_settings({{"cache", {{key, 256}}}}));
+        EXPECT_THROW(normalize_settings({{"cache", {{key, 257}}}}), std::invalid_argument);
+    }
+}
+
 TEST(SettingsValidation, RejectsBooleanInteger) {
     EXPECT_THROW(normalize_settings({{"catalog", {{"page_size", true}}}}), std::invalid_argument);
 }

@@ -19,8 +19,8 @@
 class FakeRomM {
   public:
     static constexpr std::uint64_t file_size = 2u << 20;
-    // While set, file contents wait after `hold_after` bytes.
-    std::atomic_bool hold_content{false};
+    // While set, the ROM list or file contents wait; contents stop after `hold_after` bytes.
+    std::atomic_bool hold_list{false}, hold_content{false};
     std::atomic<std::uint64_t> hold_after{0};
     // Requests that are waiting because of a hold.
     std::atomic<unsigned> held{0};
@@ -146,6 +146,7 @@ class FakeRomM {
                              R"("full_path":"bios/psx/scph.bin","file_size_bytes":4}])");
         } else if (path.rfind("/api/roms?", 0) == 0) {
             ++list_requests;
+            wait(hold_list);
             auto all = path.find("platform_ids=") == std::string::npos;
             std::string items;
             int total = 0;

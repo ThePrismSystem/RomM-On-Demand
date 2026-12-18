@@ -121,11 +121,13 @@ ROMM_API romm_result_t romm_engine_get_settings(romm_engine_t* engine, char* buf
                                                 size_t capacity, size_t* required);
 
 /* Merge supplied settings into current configuration.
- * Changes are persisted and require a disconnected engine.
+ * Changes are persisted. A connected engine applies them at once, which empties the RAM cache,
+ * while no file is open or downloading in the background and the catalog isn't refreshing;
+ * otherwise it returns ROMM_ERROR_INVALID_STATE. On an error the previous settings stay in use.
  * A new cache.disk.path, or an empty one, deletes the storage cache at the previous path. */
 ROMM_API romm_result_t romm_engine_set_settings(romm_engine_t* engine, const char* settings_json);
 
-/* Restore and persist default settings while disconnected. */
+/* Restore and persist default settings, under the same conditions as romm_engine_set_settings. */
 ROMM_API romm_result_t romm_engine_reset_settings(romm_engine_t* engine);
 
 #ifdef __ANDROID__

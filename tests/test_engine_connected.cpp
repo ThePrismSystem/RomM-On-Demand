@@ -18,7 +18,7 @@ class ConnectedEngine : public ::testing::Test {
         fs::create_directories(root);
     }
     void TearDown() override {
-        server.hold_content = false;
+        server.hold_list = server.hold_content = false;
         close();
         std::error_code ignored;
         fs::remove_all(root, ignored);
@@ -52,6 +52,9 @@ class ConnectedEngine : public ::testing::Test {
     }
     std::string everything() {
         return text([&](char* b, size_t n, size_t* r) { return romm_engine_list_content(engine, b, n, r); });
+    }
+    std::string settings() {
+        return text([&](char* b, size_t n, size_t* r) { return romm_engine_get_settings(engine, b, n, r); });
     }
     std::string totals() {
         return text([&](char* b, size_t n, size_t* r) { return romm_engine_stats(engine, b, n, r); });
@@ -156,4 +159,83 @@ TEST_F(ConnectedEngine, ReportsTheStatsOfOneFile) {
     EXPECT_TRUE(has(stats(101), R"("downloading":false)")) << stats(101);
     EXPECT_TRUE(has(stats(102), R"("cached_bytes":0,)")) << stats(102);
     EXPECT_TRUE(has(stats(102), R"("total_cached_bytes":1048576)")) << stats(102);
+}
+TEST_F(ConnectedEngine, AppliesSettingsAtOnce) {
+    open();
+    ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);
+    EXPECT_TRUE(has(stats(101), R"("max_cached_bytes":314572800)")) << stats(101);
+    EXPECT_TRUE(has(files(), "Game1.iso"));
+    char byte = 0;
+    std::size_t count = 0;
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    EXPECT_EQ(romm_engine_set_settings(engine, "{}"), ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(romm_engine_read_at(engine, file, 70000, &byte, 1, &count), ROMM_OK);
+    EXPECT_EQ(byte, FakeRomM::at(70000));
+    ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+
+    ASSERT_EQ(romm_engine_reset_settings(engine), ROMM_OK);
+    EXPECT_TRUE(has(stats(101), R"("max_cached_bytes":2147483648)")) << stats(101);
+}
+TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
+    open();
+    ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);
+    auto before = settings();
+    // A folder in the way of the settings file.
+    fs::remove(root / "engine" / "config.json");
+    fs::create_directories(root / "engine" / "config.json" / "full");
+    EXPECT_NE(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":400}})"), ROMM_OK);
+    EXPECT_EQ(settings(), before);
+    EXPECT_TRUE(has(files(), "Game1.iso")) << files();
+    EXPECT_TRUE(has(stats(101), R"("max_cached_bytes":314572800)")) << stats(101);
+}
+TEST_F(ConnectedEngine, RefusesThreadCountsItCannotRun) {
+    open();
+    EXPECT_EQ(romm_engine_set_settings(engine, R"({"cache":{"background_workers":200000}})"),
+              ROMM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(romm_engine_set_settings(engine, R"({"cache":{"foreground_slots":200000}})"),
+              ROMM_ERROR_INVALID_ARGUMENT);
+    EXPECT_TRUE(has(files(), "Game1.iso")) << files();
+}
+TEST_F(ConnectedEngine, SettingsDoNotWaitForARead) {
+    open();
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    server.hold_content = true;
+    auto read = std::async(std::launch::async, [&] {
+        char byte = 0;
+        std::size_t count = 0;
+        return romm_engine_read_at(engine, file, 0, &byte, 1, &count);
+    });
+    ASSERT_TRUE(soon([&] { return server.held > 0; }));
+    auto change = std::async(std::launch::async, [&] { return romm_engine_set_settings(engine, "{}"); });
+    auto done = change.wait_for(3s);
+    server.hold_content = false;
+    EXPECT_EQ(done, std::future_status::ready);
+    EXPECT_EQ(change.get(), ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(read.get(), ROMM_OK);
+}
+TEST_F(ConnectedEngine, SettingsDoNotWaitForARefresh) {
+    open();
+    server.hold_list = true;
+    auto refresh = std::async(std::launch::async, [&] {
+        int published = 0;
+        return romm_engine_refresh_catalog(engine, 0, &published);
+    });
+    ASSERT_TRUE(soon([&] { return server.held > 0; }));
+    auto change = std::async(std::launch::async, [&] { return romm_engine_set_settings(engine, "{}"); });
+    auto done = change.wait_for(3s);
+    server.hold_list = false;
+    EXPECT_EQ(done, std::future_status::ready);
+    EXPECT_EQ(change.get(), ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(refresh.get(), ROMM_OK);
+}
+TEST_F(ConnectedEngine, StillDownloadsThePlayedGameAfterASettingsChange) {
+    open();
+    ASSERT_EQ(romm_engine_prefetch_file(engine, 101), ROMM_OK);
+    ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    auto whole = R"("cached_bytes":)" + std::to_string(FakeRomM::file_size) + ",";
+    EXPECT_TRUE(soon([&] { return has(stats(101), whole); })) << stats(101);
 }
