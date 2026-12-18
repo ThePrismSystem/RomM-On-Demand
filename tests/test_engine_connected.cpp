@@ -125,6 +125,15 @@ TEST_F(ConnectedEngine, KeepsTheFirmwareWhenItsListIsCutOff) {
     EXPECT_EQ(published, 0);
     EXPECT_TRUE(has(everything(), "scph.bin"));
 }
+TEST_F(ConnectedEngine, ARefreshKeepsTheFirmwareTheServerCannotList) {
+    open();
+    ASSERT_TRUE(has(everything(), "scph.bin"));
+    server.fail_firmware = true;
+    int published = 0;
+    EXPECT_EQ(romm_engine_refresh_catalog(engine, 0, &published), ROMM_OK);
+    EXPECT_EQ(published, 1);
+    EXPECT_TRUE(has(everything(), "scph.bin"));
+}
 TEST_F(ConnectedEngine, AppliesSettingsAtOnce) {
     open();
     ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);

@@ -499,6 +499,19 @@ Catalog::Json Catalog::list_files(const Platforms& platforms) const {
     return result;
 }
 
+Catalog::Json Catalog::list_firmware() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    Statement statement(db_, "SELECT * FROM firmware_files ORDER BY virtual_path");
+
+    auto result = Json::array();
+
+    while (statement.next())
+        result.push_back(statement.row());
+
+    return result;
+}
+
 std::optional<Catalog::Json> Catalog::lookup(const std::string& virtual_path,
                                              const Platforms& platforms) const {
     std::lock_guard<std::mutex> lock(mutex_);
