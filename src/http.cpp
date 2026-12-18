@@ -138,7 +138,10 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
                 return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
             });
 
-            state.response.headers[name] = trim(line.substr(colon + 1));
+            auto value = trim(line.substr(colon + 1));
+            auto& header = state.response.headers[name];
+            // A server sets every cookie in a header of its own: keep them all, one per line.
+            header = name == "set-cookie" && !header.empty() ? header + '\n' + value : value;
         }
 
         return bytes;
@@ -277,6 +280,11 @@ HttpResponse HttpClient::get(const std::string& url,
     set(CURLOPT_CONNECTTIMEOUT_MS, options.connect_timeout_ms);
     set(CURLOPT_TIMEOUT_MS, options.transfer_timeout_ms);
     set(CURLOPT_HTTPHEADER, request_headers.list);
+    if (options.post) {
+        set(CURLOPT_POST, 1L);
+        set(CURLOPT_POSTFIELDSIZE, 0L);
+        set(CURLOPT_POSTFIELDS, "");
+    }
     set(CURLOPT_HTTP_CONTENT_DECODING, 0L);
     set(CURLOPT_WRITEFUNCTION, write_body);
     set(CURLOPT_WRITEDATA, &state);

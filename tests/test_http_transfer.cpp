@@ -40,3 +40,13 @@ TEST(HttpTransfer, PassesOnWhatTheReceiverThrows) {
     t.options.received = {};
     EXPECT_EQ(t.get().status, 206);
 }
+TEST(HttpTransfer, PostsAndKeepsEveryCookie) {
+    Transfer t;
+    t.options.post = true;
+    auto r = t.client.get("http://" + t.server.address() + "/api/login", {}, t.options);
+    EXPECT_EQ(r.status, 200);
+    EXPECT_EQ(r.headers.at("set-cookie"), "romm_csrftoken=c; path=/\nromm_session=s1; path=/");
+    EXPECT_EQ(t.server.logins, 1u);
+    t.options.post = false;
+    EXPECT_EQ(t.get().status, 206);
+}

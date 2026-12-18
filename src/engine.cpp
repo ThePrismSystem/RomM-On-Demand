@@ -466,6 +466,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
                                       : e->connection.open();
         ROMM_CONNECT_STAGE("Authenticate");
         const auto platforms = api->authenticate();
+        api->log_in();
         ROMM_CONNECT_STAGE("Prepare state directory");
         std::filesystem::create_directories(e->root);
         ROMM_CONNECT_STAGE("Calculate catalog identity");
