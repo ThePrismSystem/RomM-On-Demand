@@ -172,6 +172,19 @@ TEST_F(CatalogTest, FiltersPlatforms) {
     EXPECT_EQ(files[0].at("file_id"), 101);
 }
 
+TEST_F(CatalogTest, ListsEachFilesRomName) {
+    populate();
+
+    romm::Catalog catalog(database);
+
+    const romm::Catalog::Platforms platforms = std::set<std::string>{"nes"};
+
+    const auto files = catalog.list_files(platforms);
+
+    ASSERT_EQ(files.size(), 1u);
+    EXPECT_EQ(files[0].at("rom_name"), "Game A");
+}
+
 TEST_F(CatalogTest, EmptyFilterExposesNothing) {
     populate();
 
@@ -579,6 +592,21 @@ TEST_F(CatalogTest, MigratingOldCatalogRequiresContentRefresh) {
               std::optional<std::string>(identity_a));
 
     EXPECT_FALSE(catalog.get_info("last_sync").has_value());
+}
+
+TEST_F(CatalogTest, ListsRomNamesFromACatalogWhoseViewLacksThem) {
+    populate();
+    execute("DROP VIEW streamable_files");
+    execute("CREATE VIEW streamable_files AS SELECT files.*, roms.platform_slug "
+            "FROM files JOIN roms USING (rom_id) WHERE roms.available = 1");
+
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    const auto files = catalog.list_files(std::set<std::string>{"nes"});
+    ASSERT_EQ(files.size(), 1u);
+    ASSERT_TRUE(files[0].contains("rom_name"));
+    EXPECT_EQ(files[0].at("rom_name"), "Game A");
 }
 
 TEST_F(CatalogTest, RejectsRomIdentifierInFirmwareNamespace) {
