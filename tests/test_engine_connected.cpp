@@ -53,6 +53,9 @@ class ConnectedEngine : public ::testing::Test {
     std::string everything() {
         return text([&](char* b, size_t n, size_t* r) { return romm_engine_list_content(engine, b, n, r); });
     }
+    std::string totals() {
+        return text([&](char* b, size_t n, size_t* r) { return romm_engine_stats(engine, b, n, r); });
+    }
     static bool has(const std::string& text, const std::string& part) {
         return text.find(part) != std::string::npos;
     }
@@ -129,4 +132,13 @@ TEST_F(ConnectedEngine, ReadsABlockBeforeTheRestOfItsRequest) {
     EXPECT_EQ(done, std::future_status::ready);
     EXPECT_EQ(one.get(), FakeRomM::at(2 * 65536 + 5));
     EXPECT_EQ(all.get(), 8u * 65536);
+}
+TEST_F(ConnectedEngine, DownloadsTheWholeGameBeingPlayed) {
+    open();
+    EXPECT_EQ(romm_engine_prefetch_file(engine, 999), ROMM_ERROR_NOT_FOUND);
+    ASSERT_EQ(romm_engine_prefetch_file(engine, 101), ROMM_OK);
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    auto whole = R"("cached_bytes":)" + std::to_string(FakeRomM::file_size) + ",";
+    EXPECT_TRUE(soon([&] { return has(totals(), whole); })) << totals();
 }

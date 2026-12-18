@@ -251,6 +251,8 @@ Use `romm_engine_get_settings` and `romm_engine_set_settings` to access and upda
 
 The platform list passed to `romm_engine_create` (RomM slugs or folder names) limits what is downloaded as well as what is listed. A later connection with platforms the stored catalog lacks synchronizes it again.
 
+When a game starts, `romm_engine_prefetch_file` marks its file: while the file is open, all of it downloads in the background instead of only after a number of reads. The mark stays until another file replaces it.
+
 `cache.block_size_mib` can be a fraction, in steps of 0.0625 (64 KiB). Small blocks answer small reads sooner, and consecutive missing blocks are still fetched in one request. Versions up to 1.2.0 can't read a configuration with a fractional block size.
 
 See [romm.h](include/romm/romm.h) for all public declarations and API contracts.

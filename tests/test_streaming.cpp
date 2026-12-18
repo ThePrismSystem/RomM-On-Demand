@@ -297,6 +297,93 @@ TEST(NativeProgressive, DownloadsRunsOfBlocks) {
     EXPECT_EQ(w.requested(), (std::vector<std::string>{"0-3", "28-31", "4-19", "20-27"}));
     EXPECT_EQ(w.cache.read(w.file, 0, 32), w.expected(0, 32));
 }
+TEST(NativeProgressive, ContinuesWhereTheGameReads) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    w.before_response = [&] {
+        if (first.exchange(false)) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    entered.get_future().wait();
+    d.notify_read(w.file, 36, 4); // the game read block 9
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested(),
+              (std::vector<std::string>{"0-3", "40-43", "44-47", "48-51", "52-55", "56-59",
+                                        "60-63", "4-7", "8-11", "12-15", "16-19", "20-23",
+                                        "24-27", "28-31", "32-35", "36-39"}));
+}
+TEST(NativeProgressive, KeepsItsOrderWhileTheGameReadsDownloadedData) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    w.cache.fetch(w.file, 9);
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    w.before_response = [&] {
+        if (first.exchange(false)) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    entered.get_future().wait();
+    d.notify_read(w.file, 32, 4); // block 8, and block 9 after it is already downloaded
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "60-63");
+}
+TEST(NativeProgressive, KeepsItsOrderWhileTheNextBlockIsOnItsWay) {
+    Wide w(64);
+    w.cache.max_run_bytes = 4;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<int> count{0};
+    w.before_response = [&] {
+        if (++count == 2) {
+            entered.set_value();
+            released.wait();
+        }
+    };
+    ProgressiveDownloader d(w.cache, 2, 1);
+    d.start(w.file);
+    entered.get_future().wait(); // block 1 is on its way
+    d.notify_read(w.file, 0, 4);
+    release.set_value();
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "56-59");
+}
+TEST(NativeProgressive, ResumesAfterTheNetworkReturns) {
+    Wide w(32);
+    w.cache.max_run_bytes = 4;
+    std::atomic_bool down{true};
+    w.before_response = [&] {
+        if (down)
+            throw HttpError("No network");
+    };
+    ProgressiveDownloader d(w.cache, 1, 1);
+    d.start(w.file);
+    ASSERT_TRUE(wait_idle(d));
+    down = false;
+    w.cache.read(w.file, 8, 4);
+    d.notify_read(w.file, 8, 4);
+    ASSERT_TRUE(wait_idle(d));
+    EXPECT_EQ(w.requested()[2], "12-15"); // after the failed request and the read
+    EXPECT_EQ(w.cache.stats()["cached_blocks"], 8);
+    auto requests = w.requested().size();
+    d.notify_read(w.file, 8, 4);
+    d.notify_read(w.file, 28, 4);
+    EXPECT_TRUE(d.idle());
+    EXPECT_EQ(w.requested().size(), requests);
+}
 TEST(NativeProgressive, ShutdownPreventsNewJobs) {
     Fixture f;
     ProgressiveDownloader d(f.cache);

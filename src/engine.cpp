@@ -490,8 +490,10 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
         if (!same)
             e->cache->clear();
         replace_file(e->staged_path / "catalog.db", e->catalog_path);
-        if (!same)
+        if (!same) {
+            candidate->keep_played(e->library->played());
             e->library = std::move(candidate);
+        }
         std::error_code ec;
         std::filesystem::remove_all(e->staged_path, ec);
         e->staged_path.clear();
@@ -582,6 +584,15 @@ romm_result_t romm_engine_read_at(romm_engine_t* e, romm_handle_t h, uint64_t of
         if (!bytes.empty())
             std::memcpy(buffer, bytes.data(), bytes.size());
         *count = bytes.size();
+    });
+}
+romm_result_t romm_engine_prefetch_file(romm_engine_t* e, romm_file_id_t id) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        require_connected(e);
+        e->library->prefetch(id);
     });
 }
 romm_result_t romm_engine_close_file(romm_engine_t* e, romm_handle_t h) {
