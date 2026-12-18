@@ -31,7 +31,7 @@ class Catalog {
 
     void replace(const Json& roms, const Json& files, const std::string& identity,
                  const std::string& timestamp,
-                 const Json& firmware = Json::array());
+                 const Json& firmware = Json::array(), const std::string& platforms = "all");
 
     Json stats() const;
 

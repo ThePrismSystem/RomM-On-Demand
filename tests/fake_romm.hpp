@@ -1,0 +1,127 @@
+#pragma once
+// A RomM server on a loopback port with one GameCube game (file 101), one PlayStation game (file
+// 102) and a PlayStation BIOS. POSIX sockets; each connection answers one request.
+#include <arpa/inet.h>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <list>
+#include <mutex>
+#include <netinet/in.h>
+#include <stdexcept>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+class FakeRomM {
+  public:
+    static constexpr std::uint64_t file_size = 2u << 20;
+    std::atomic_bool drop_firmware{false};
+    std::atomic<unsigned> platform_requests{0}, list_requests{0};
+
+    FakeRomM() {
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof address;
+        if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&address), length) ||
+            ::listen(listener_, 64) ||
+            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length))
+            throw std::runtime_error("No loopback server");
+        port_ = ntohs(address.sin_port);
+        accepting_ = std::thread([this] { accept(); });
+    }
+    ~FakeRomM() {
+        closed_ = true;
+        ::shutdown(listener_, SHUT_RDWR);
+        ::close(listener_);
+        accepting_.join();
+        for (auto& c : connections_)
+            c.join();
+    }
+    std::string address() const {
+        return "127.0.0.1:" + std::to_string(port_);
+    }
+
+  private:
+    int listener_ = -1;
+    unsigned short port_ = 0;
+    std::atomic_bool closed_{false};
+    std::thread accepting_;
+    std::list<std::thread> connections_;
+
+    void accept() {
+        while (!closed_) {
+            auto socket = ::accept(listener_, nullptr, nullptr);
+            if (socket < 0)
+                continue;
+            connections_.emplace_back([this, socket] {
+                answer(socket);
+                ::close(socket);
+            });
+        }
+    }
+    static bool send(int socket, const std::string& data) {
+        for (std::size_t sent = 0; sent < data.size();) {
+            auto n = ::send(socket, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+            if (n <= 0)
+                return false;
+            sent += static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+    static std::string rom(int id, int platform, const std::string& slug) {
+        auto name = "Game" + std::to_string(id) + ".iso", size = std::to_string(file_size);
+        auto path = "roms/" + slug;
+        return R"({"id":)" + std::to_string(id) + R"(,"platform_id":)" + std::to_string(platform) +
+               R"(,"platform_slug":")" + slug + R"(","platform_fs_slug":")" + slug +
+               R"(","name":"Game","fs_name":")" + name + R"(","fs_path":")" + path +
+               R"(","full_path":")" + path + "/" + name + R"(","fs_size_bytes":)" + size +
+               R"(,"has_file_on_disk":true,"missing_from_fs":false,"files":[{"id":)" +
+               std::to_string(100 + id) + R"(,"rom_id":)" + std::to_string(id) +
+               R"(,"file_name":")" + name + R"(","file_path":")" + path + R"(","full_path":")" +
+               path + "/" + name + R"(","file_size_bytes":)" + size +
+               R"(,"last_modified":"2026-01-01T00:00:00"}]})";
+    }
+    void json(int socket, const std::string& body) {
+        send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                         std::to_string(body.size()) + "\r\n\r\n" + body);
+    }
+    void answer(int socket) {
+        std::string request;
+        char buffer[4096];
+        // A TLS handshake doesn't start with a method: hang up, so the engine tries plain HTTP.
+        while (request.find("\r\n\r\n") == std::string::npos) {
+            auto n = ::recv(socket, buffer, sizeof buffer, 0);
+            if (n <= 0)
+                return;
+            request.append(buffer, static_cast<std::size_t>(n));
+            if (request[0] != 'G')
+                return;
+        }
+        auto path = request.substr(4, request.find(' ', 4) - 4);
+        if (path.rfind("/api/platforms", 0) == 0) {
+            ++platform_requests;
+            json(socket, R"([{"id":7,"slug":"ngc","fs_slug":"gc"},{"id":9,"slug":"psx","fs_slug":"psx"}])");
+        } else if (path.rfind("/api/firmware", 0) == 0) {
+            if (!drop_firmware)
+                json(socket, R"([{"id":1,"platform_id":9,"file_name":"scph.bin","file_path":"bios/psx",)"
+                             R"("full_path":"bios/psx/scph.bin","file_size_bytes":4}])");
+        } else if (path.rfind("/api/roms?", 0) == 0) {
+            ++list_requests;
+            auto all = path.find("platform_ids=") == std::string::npos;
+            std::string items;
+            int total = 0;
+            for (auto& r : {std::make_pair(1, 7), std::make_pair(2, 9)}) {
+                if (!all && path.find("platform_ids=" + std::to_string(r.second)) == std::string::npos)
+                    continue;
+                items += (total++ ? "," : "") + rom(r.first, r.second, r.second == 7 ? "gc" : "psx");
+            }
+            json(socket, R"({"total":)" + std::to_string(total) + R"(,"items":[)" + items + "]}");
+        } else {
+            send(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        }
+    }
+};

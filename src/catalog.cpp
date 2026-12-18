@@ -279,7 +279,8 @@ std::optional<std::string> Catalog::get_info(const std::string& key) const {
 }
 
 void Catalog::replace(const Json& roms, const Json& files, const std::string& identity,
-                      const std::string& timestamp, const Json& firmware) {
+                      const std::string& timestamp, const Json& firmware,
+                      const std::string& platforms) {
     if (!roms.is_array() || !files.is_array() || !firmware.is_array() ||
         identity.size() != 64 ||
         identity.find_first_not_of("0123456789abcdef") != std::string::npos || timestamp.empty())
@@ -436,6 +437,7 @@ void Catalog::replace(const Json& roms, const Json& files, const std::string& id
         store("rom_count", std::to_string(roms.size()));
         store("file_count", std::to_string(files.size()));
         store("firmware_count", std::to_string(firmware.size()));
+        store("platforms", platforms);
 
         Statement total(db_, R"SQL(
             SELECT COALESCE(SUM(size_bytes), 0) AS total

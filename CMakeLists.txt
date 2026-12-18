@@ -181,6 +181,11 @@ if(ROMM_BUILD_TESTS)
         romm_http GTest::gtest_main
     )
 
+    # Their test server uses POSIX sockets.
+    if(NOT WIN32)
+        target_sources(romm_cpp_tests PRIVATE tests/test_engine_connected.cpp)
+    endif()
+
     include(GoogleTest)
     gtest_discover_tests(romm_http_tests)
     gtest_discover_tests(romm_cpp_tests)

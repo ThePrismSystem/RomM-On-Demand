@@ -9,6 +9,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace romm {
@@ -23,7 +24,8 @@ class RomMApi {
     RomMApi(std::string server, std::string username, const std::string& password,
             Transport transport = {}, bool allow_http = false);
 
-    void authenticate() const;
+    // Checks the credentials by requesting the platform list, and returns it.
+    Json authenticate() const;
     // Starts a login session for the requests that follow. RomM takes about 200 ms to check a
     // password, and does so for every request without a session. A failed login is no error, since
     // every request also carries the password. Throws HttpCancelled when it is cancelled.
@@ -45,10 +47,13 @@ class RomMApi {
 
     Json get_rom(std::uint64_t rom_id) const;
 
-    Json get_roms(std::uint64_t limit = 100, std::uint64_t offset = 0) const;
+    // An empty platform_ids requests every platform.
+    Json get_roms(std::uint64_t limit = 100, std::uint64_t offset = 0,
+                  const std::vector<std::uint64_t>& platform_ids = {}) const;
 
     void for_each_rom(const std::function<void(const Json&)>& callback,
-                      std::uint64_t page_size = 100) const;
+                      std::uint64_t page_size = 100,
+                      const std::vector<std::uint64_t>& platform_ids = {}) const;
 
     std::string content_url(std::uint64_t file_id, const std::string& filename) const;
 

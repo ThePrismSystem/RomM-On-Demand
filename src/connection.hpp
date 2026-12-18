@@ -20,6 +20,10 @@ class ConnectionManager {
 
     ProtocolResult configure(const ConnectionProfile& profile);
 
+    // The saved connection's API, before any request.
+    std::unique_ptr<RomMApi> open() const;
+
+    // The same, once the server has accepted the credentials.
     std::unique_ptr<RomMApi> connect() const;
 
     void forget();

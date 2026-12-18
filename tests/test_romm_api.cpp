@@ -187,6 +187,43 @@ TEST(RomMApi, DoesNotRetryUnrelatedCatalogErrorsWithSmallerPages) {
     EXPECT_EQ(requests, 1u);
 }
 
+TEST(RomMApi, FiltersCatalogPagesByPlatform) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    EXPECT_NE(url.find("&platform_ids=4&platform_ids=9"), std::string::npos) << url;
+                    return response(R"({"items":[],"total":0})");
+                });
+
+    api.for_each_rom([](const auto&) {}, 100, {4, 9});
+}
+
+TEST(RomMApi, RequestsEveryPlatformWithoutAFilter) {
+    RomMApi api("https://example.invalid", "test", "password",
+                [](const auto& url, const auto&, const auto&) {
+                    EXPECT_EQ(url.find("platform_ids"), std::string::npos) << url;
+                    return response(R"({"items":[],"total":0})");
+                });
+
+    api.for_each_rom([](const auto&) {});
+}
+
+TEST(RomMApi, KeepsThePlatformFilterWhenItRetriesWithSmallerPages) {
+    std::vector<std::string> requests;
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const auto& url, const auto&, const auto&) {
+                    requests.push_back(url);
+                    if (requests.size() == 1)
+                        throw romm::HttpResponseTooLarge("HTTP response exceeded byte limit");
+                    return response(R"({"items":[],"total":0})");
+                });
+
+    api.for_each_rom([](const auto&) {}, 4, {4, 9});
+
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests[1].find("limit=2&"), std::string::npos) << requests[1];
+    EXPECT_NE(requests[1].find("&platform_ids=4&platform_ids=9"), std::string::npos) << requests[1];
+}
+
 TEST(RomMApi, RejectsIncompleteCatalog) {
     RomMApi api("https://example.invalid", "test", "password",
                 [](const auto&, const auto&, const auto&) {
