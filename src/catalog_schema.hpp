@@ -65,7 +65,10 @@ CREATE TABLE IF NOT EXISTS firmware_files (
 CREATE INDEX IF NOT EXISTS idx_firmware_platform
     ON firmware_files (platform_slug);
 
-CREATE VIEW IF NOT EXISTS streamable_files AS
+-- Recreated each time, so a catalog made by an earlier version gets the current columns.
+DROP VIEW IF EXISTS streamable_files;
+
+CREATE VIEW streamable_files AS
     SELECT files.*, roms.platform_slug, roms.name AS rom_name
     FROM files JOIN roms USING (rom_id)
     WHERE roms.available = 1

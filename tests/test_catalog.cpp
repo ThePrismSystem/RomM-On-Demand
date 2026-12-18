@@ -666,6 +666,21 @@ TEST_F(CatalogTest, MigratingOldCatalogRequiresContentRefresh) {
     EXPECT_FALSE(catalog.get_info("last_sync").has_value());
 }
 
+TEST_F(CatalogTest, ListsRomNamesFromACatalogWhoseViewLacksThem) {
+    populate();
+    execute("DROP VIEW streamable_files");
+    execute("CREATE VIEW streamable_files AS SELECT files.*, roms.platform_slug "
+            "FROM files JOIN roms USING (rom_id) WHERE roms.available = 1");
+
+    romm::Catalog catalog(database);
+    catalog.initialize();
+
+    const auto files = catalog.list_files(std::set<std::string>{"nes"});
+    ASSERT_EQ(files.size(), 1u);
+    ASSERT_TRUE(files[0].contains("rom_name"));
+    EXPECT_EQ(files[0].at("rom_name"), "Game A");
+}
+
 TEST_F(CatalogTest, RejectsRomIdentifierInFirmwareNamespace) {
     romm::Catalog catalog(database);
     catalog.initialize();
