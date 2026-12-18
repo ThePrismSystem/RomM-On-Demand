@@ -129,9 +129,9 @@ class ProgressiveDownloader {
                         continue;
                     }
                     auto bytes = cache_.fetch_run(j->file, next, last, true, &j->stop);
-                    if (bytes.empty())
+                    if (bytes->empty())
                         break;
-                    next += (bytes.size() + cache_.block_size - 1) / cache_.block_size;
+                    next += (bytes->size() + cache_.block_size - 1) / cache_.block_size;
                 }
             } catch (...) {
                 j->stop = true;

@@ -165,7 +165,7 @@ TEST(NativeStreaming, ReadsBlocksBeforeTheRestOfTheirRequestArrives) {
     t.release.set_value();
     EXPECT_EQ(early, std::future_status::ready);
     EXPECT_EQ(read.get(), (BlockCache::Bytes{'e', 'f', 'g', 'h'}));
-    EXPECT_EQ(run.get().size(), 32u);
+    EXPECT_EQ(run.get()->size(), 32u);
     EXPECT_EQ(t.requests, 1u);
     EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
 }
@@ -179,6 +179,55 @@ TEST(NativeStreaming, KeepsTheBlocksThatArrivedBeforeAnError) {
     EXPECT_EQ(t.cache.stats()["downloaded_bytes"], 32);
     EXPECT_EQ(t.cache.stats()["http_errors"], 1);
     EXPECT_EQ(t.cache.stats()["pending_blocks"], 0);
+}
+TEST(NativeStreaming, HandsOutACachedBlockWithoutCopyingIt) {
+    Wide w(32);
+    w.cache.read(w.file, 0, 32);
+    auto first = w.cache.fetch_run(w.file, 2, 2), second = w.cache.fetch_run(w.file, 2, 2);
+    EXPECT_EQ(*first, w.expected(8, 4));
+    EXPECT_EQ(first.get(), second.get());
+}
+TEST(NativeStreaming, KeepsABlockWhileItIsInUse) {
+    Wide w(32, 4);
+    w.cache.fetch_run(w.file, 0, 0);
+    auto used = w.cache.fetch_run(w.file, 0, 0);
+    w.cache.fetch_run(w.file, 1, 1);
+    EXPECT_FALSE(w.cache.contains({7, 0}));
+    EXPECT_EQ(*used, w.expected(0, 4));
+    EXPECT_EQ(w.cache.stats()["cached_bytes"], 4);
+}
+TEST(NativeStreaming, ReadsGoOnWhileAFileIsVerified) {
+    const std::uint64_t block = 1 << 20, size = 128 * block;
+    RomMApi api("https://example.invalid", "test", "test",
+                [&](const std::string&, const std::map<std::string, std::string>& h,
+                    const HttpOptions&) {
+                    auto range = h.at("Range").substr(6);
+                    auto dash = range.find('-');
+                    HttpResponse r;
+                    r.status = 206;
+                    r.headers["etag"] = "\"v1\"";
+                    r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
+                    r.body.resize(std::stoull(range.substr(dash + 1)) - std::stoull(range) + 1);
+                    return r;
+                });
+    RequestScheduler scheduler;
+    BlockCache cache(api, scheduler, block, size, 1, 0);
+    Json file = {{"file_id", 7},
+                 {"filename", "zeros.bin"},
+                 {"size_bytes", size},
+                 {"md5_hash", "fde9e0818281836e4fc0edfede2b8762"}};
+    cache.read(file, 0, size);
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    auto verified = std::async(std::launch::async, [&] { return cache.verify(file); });
+    Clock::duration longest{};
+    while (verified.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        const auto before = Clock::now();
+        cache.read(file, 5 * block, 16);
+        longest = std::max(longest, Clock::now() - before);
+    }
+    EXPECT_TRUE(verified.get());
+    EXPECT_LT(longest, (Clock::now() - started) / 2);
 }
 TEST(NativeStreaming, FileStatsCountOnlyThatFilesBytes) {
     Fixture f;

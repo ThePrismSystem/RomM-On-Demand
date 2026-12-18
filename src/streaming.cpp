@@ -97,7 +97,7 @@ void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
         disk_->remove(id);
     for (auto i = blocks_.begin(); i != blocks_.end();) {
         if (i->first.first == id) {
-            bytes_ -= i->second.first.size();
+            bytes_ -= i->second.first->size();
             lru_.erase(i->second.second);
             i = blocks_.erase(i);
         } else
@@ -107,7 +107,7 @@ void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
 }
 BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
                                     const std::atomic_bool* c) {
-    return fetch_run(f, b, b, bg, c);
+    return *fetch_run(f, b, b, bg, c);
 }
 std::uint64_t BlockCache::run_blocks() const {
     return std::max<std::uint64_t>(1, std::min(max_run_bytes, max_size) / block_size);
@@ -119,11 +119,11 @@ void BlockCache::attach(const Json& f) {
     if (disk_)
         disk_->attach(f, api_.server());
 }
-void BlockCache::insert_locked(Key key, Bytes data) {
-    auto n = data.size();
+void BlockCache::insert_locked(Key key, Block data) {
+    auto n = data->size();
     while (bytes_ > max_size - n) {
         auto old = lru_.front();
-        bytes_ -= blocks_.at(old).first.size();
+        bytes_ -= blocks_.at(old).first->size();
         blocks_.erase(old);
         lru_.pop_front();
         ++evictions_;
@@ -137,7 +137,7 @@ void BlockCache::insert_locked(Key key, Bytes data) {
     }
     bytes_ += n;
 }
-BlockCache::Bytes BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uint64_t last, bool bg,
+BlockCache::Block BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uint64_t last, bool bg,
                                         const std::atomic_bool* c) {
     last = std::max(b, std::min(last, b + run_blocks() - 1));
     for (unsigned i = 0;; ++i) {
@@ -156,11 +156,11 @@ BlockCache::Bytes BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uin
         }
     }
 }
-BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t limit, bool bg,
+BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t limit, bool bg,
                                    const std::atomic_bool* c) {
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     if (!size || b > (size - 1) / block_size)
-        return {};
+        return std::make_shared<const Bytes>();
     limit = std::min(limit, (size - 1) / block_size);
     Key key{id, b};
     auto start = b * block_size;
@@ -176,7 +176,7 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
         end = std::min(size, (last + 1) * block_size) - 1;
         count = end - start + 1;
     };
-    auto hit = [&]() -> Bytes {
+    auto hit = [&] {
         auto& v = blocks_.at(key);
         lru_.splice(lru_.end(), lru_, v.second);
         ++hits_;
@@ -200,6 +200,7 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
         }
         if (disk_) {
             if (auto stored = disk_->read(id, b)) {
+                auto data = std::make_shared<const Bytes>(std::move(stored->data));
                 std::lock_guard<std::mutex> lock(mutex_);
                 valid(id);
                 if (blocks_.count(key))
@@ -210,9 +211,9 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                     ++disk_hits_;
                     ++priority_[bg].disk_hits;
                     ++files_[id].disk_hits;
-                    insert_locked(key, stored->data);
+                    insert_locked(key, data);
                     cv_.notify_all();
-                    return std::move(stored->data);
+                    return data;
                 }
             }
         }
@@ -271,15 +272,14 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 if (r.body.size() < from + n)
                     return;
                 const auto arrived = next;
-                Bytes block(r.body.begin() + from, r.body.begin() + from + n), stored;
-                if (disk_)
-                    stored = block;
+                auto block =
+                    std::make_shared<const Bytes>(r.body.begin() + from, r.body.begin() + from + n);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     valid(id);
                     if (etags_.emplace(id, tag).first->second != tag)
                         throw StreamError(StreamCode::changed, "ETag changed");
-                    insert_locked({id, arrived}, std::move(block));
+                    insert_locked({id, arrived}, block);
                     pending_.erase({id, arrived});
                     ++next;
                     downloaded_ += n;
@@ -288,7 +288,7 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                     cv_.notify_all();
                 }
                 if (disk_)
-                    disk_->write(id, arrived, std::move(stored), tag, bg);
+                    disk_->write(id, arrived, *block, tag, bg);
             }
         };
         try {
@@ -335,7 +335,7 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 throw StreamError(StreamCode::network, "Incorrect response size");
             std::lock_guard<std::mutex> lock(mutex_);
             finished();
-            return std::move(r.body);
+            return std::make_shared<const Bytes>(std::move(r.body));
         } catch (const StreamError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
             failed();
@@ -361,10 +361,10 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
         auto first = offset / block_size;
         auto b = fetch_run(f, first, last);
         auto pos = offset - first * block_size;
-        if (pos >= b.size())
+        if (pos >= b->size())
             throw StreamError(StreamCode::protocol, "Missing block bytes");
-        auto n = std::min(size, b.size() - static_cast<std::size_t>(pos));
-        out.insert(out.end(), b.data() + pos, b.data() + pos + n);
+        auto n = std::min(size, b->size() - static_cast<std::size_t>(pos));
+        out.insert(out.end(), b->data() + pos, b->data() + pos + n);
         offset += n;
         size -= n;
     }
@@ -420,7 +420,7 @@ BlockCache::Json BlockCache::file_stats(std::uint64_t id) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::uint64_t cached = 0;
     for (auto i = blocks_.lower_bound({id, 0}); i != blocks_.end() && i->first.first == id; ++i)
-        cached += i->second.first.size();
+        cached += i->second.first->size();
     auto file = files_.find(id);
     auto out = file == files_.end() ? Counters{}.json() : file->second.json();
     out["cached_bytes"] = cached;
@@ -447,9 +447,14 @@ BlockCache::Json BlockCache::snapshot() {
 }
 
 bool BlockCache::verify(const Json& f) {
-    std::lock_guard<std::mutex> lock(mutex_);
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
-    valid(id);
+    // Holds the lock only to look a block up: hashing a whole game takes seconds.
+    auto find = [&](std::uint64_t b) -> Block {
+        std::lock_guard<std::mutex> lock(mutex_);
+        valid(id);
+        auto i = blocks_.find({id, b});
+        return i == blocks_.end() ? nullptr : i->second.first;
+    };
 #ifdef ROMM_CRYPTO_MBEDTLS
     crypto::Md5 ctx;
 #else
@@ -458,14 +463,13 @@ bool BlockCache::verify(const Json& f) {
         throw StreamError(StreamCode::integrity, "MD5 initialization failed");
 #endif
     for (std::uint64_t i = 0; i < size / block_size + (size % block_size != 0); ++i) {
-        auto it = blocks_.find({id, i});
-        if (it == blocks_.end())
+        auto b = find(i);
+        if (!b)
             return false;
-        auto& b = it->second.first;
 #ifdef ROMM_CRYPTO_MBEDTLS
-        if (!ctx.update(b.data(), b.size()))
+        if (!ctx.update(b->data(), b->size()))
 #else
-        if (EVP_DigestUpdate(ctx.get(), b.data(), b.size()) != 1)
+        if (EVP_DigestUpdate(ctx.get(), b->data(), b->size()) != 1)
 #endif
             throw StreamError(StreamCode::integrity, "MD5 update failed");
     }
@@ -492,6 +496,7 @@ bool BlockCache::verify(const Json& f) {
         actual += "0123456789abcdef"[digest[i] & 15];
     }
     if (actual != expected) {
+        std::lock_guard<std::mutex> lock(mutex_);
         invalidate(id, StreamCode::integrity);
         throw StreamError(StreamCode::integrity, "MD5 mismatch");
     }
