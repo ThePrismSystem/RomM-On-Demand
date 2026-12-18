@@ -174,7 +174,7 @@ static Json discover_firmware(const RomMApi& api, const PlatformIds& platform_id
 
     std::map<std::uint64_t, std::string> platform_folders;
 
-    // Firmware is an extra: what cannot be placed is left out, not the whole library.
+    // Entries that can't be placed are skipped, so the games still sync.
     for (const auto& platform : platforms) {
         try {
             const auto id = number(platform.at("id")).get<std::uint64_t>();
