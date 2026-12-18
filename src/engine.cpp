@@ -25,6 +25,8 @@ struct romm_engine {
     Catalog::Platforms staged_platforms;
     // Folder names the library shows; set with it.
     Catalog::Platforms visible;
+    // Declared before the streaming parts, which add to it.
+    Trace trace;
     std::unique_ptr<RomMApi> api;
     std::unique_ptr<RequestScheduler> scheduler;
     // Declared before the cache so that it outlives it.
@@ -168,6 +170,36 @@ void require_connected(romm_engine_t* e) {
     if (!e->library)
         throw StateError{};
 }
+// Adds one of the host's reads to the recording, if there is one.
+class RecordedRead {
+    Trace& trace_;
+    const bool on_;
+    const Trace::Clock::time_point started_;
+    Trace::Record record_;
+    VirtualLibrary::ReadInfo info_;
+
+  public:
+    RecordedRead(Trace& trace, uint64_t offset, size_t size)
+        : trace_(trace), on_(trace.on()), started_(on_ ? Trace::Clock::now() : Trace::Clock::time_point{}) {
+        record_.offset = offset;
+        record_.size = static_cast<uint32_t>(size);
+        record_.detail = Trace::error;
+    }
+    ~RecordedRead() {
+        if (!on_ || !info_.file)
+            return;
+        const auto ended = Trace::Clock::now();
+        record_.detail |= info_.source;
+        trace_.file(info_.file, info_.file_size);
+        trace_.add(record_, info_.file, started_, ended);
+    }
+    VirtualLibrary::ReadInfo* info() {
+        return on_ ? &info_ : nullptr;
+    }
+    void succeeded() {
+        record_.detail = 0;
+    }
+};
 // The parts that stream files, built from the settings.
 struct Streaming {
     std::unique_ptr<RequestScheduler> scheduler;
@@ -177,7 +209,7 @@ struct Streaming {
     std::unique_ptr<VirtualLibrary> library;
 };
 Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalog,
-                         const Catalog::Platforms& visible) {
+                         const Catalog::Platforms& visible, Trace& trace) {
     Streaming out;
     auto& s = settings.at("cache");
     auto workers = s.at("background_workers").get<unsigned>();
@@ -191,12 +223,14 @@ Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalo
     const auto stored = stored_cache_path(settings);
     if (!stored.empty())
         out.disk = std::make_unique<DiskCache>(stored, mib(s.at("disk"), "max_size_mib"),
-                                               block_size_bytes(settings));
+                                               block_size_bytes(settings), DiskCache::FreeSpace{},
+                                               DiskCache::reserve_default,
+                                               DiskCache::pending_default, &trace);
     ROMM_CONNECT_STAGE("Create block cache");
     out.cache = std::make_unique<BlockCache>(
         api, *out.scheduler, block_size_bytes(settings), mib(s, "max_size_mib"),
         s.at("retry_attempts").get<unsigned>(), s.at("retry_delay").get<double>(), options,
-        out.disk.get());
+        out.disk.get(), &trace);
     auto& a = s.at("read_ahead");
     ROMM_CONNECT_STAGE("Create progressive downloader");
     out.downloader = std::make_unique<ProgressiveDownloader>(
@@ -257,7 +291,7 @@ void change_settings(romm_engine& e, const std::function<Settings(const Settings
         const auto played = e.library->played();
         const auto restart = [&](const Settings& with) {
             Catalog catalog(e.catalog_path);
-            start_streaming(e, make_streaming(with, *e.api, catalog, e.visible));
+            start_streaming(e, make_streaming(with, *e.api, catalog, e.visible, e.trace));
             e.library->keep_played(played);
         };
         stop_streaming(e);
@@ -486,7 +520,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
-        auto streaming = make_streaming(e->settings, *api, catalog, filter.visible);
+        auto streaming = make_streaming(e->settings, *api, catalog, filter.visible, e->trace);
         ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
         e->visible = std::move(filter.visible);
@@ -679,10 +713,41 @@ romm_result_t romm_engine_read_at(romm_engine_t* e, romm_handle_t h, uint64_t of
     return protect([&] {
         std::shared_lock<std::shared_mutex> lock(e->gate);
         require_connected(e);
-        auto bytes = e->library->read_at(h, offset, size);
+        RecordedRead recorded(e->trace, offset, size);
+        auto bytes = e->library->read_at(h, offset, size, recorded.info());
         if (!bytes.empty())
             std::memcpy(buffer, bytes.data(), bytes.size());
         *count = bytes.size();
+        recorded.succeeded();
+    });
+}
+romm_result_t romm_engine_start_trace(romm_engine_t* e, const char* path) {
+    if (!e || !path || !*path)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return protect([&] {
+        std::shared_lock<std::shared_mutex> lock(e->gate);
+        auto settings = e->settings;
+        auto& disk = settings["cache"]["disk"]["path"];
+        disk = !disk.get<std::string>().empty(); // whether there is one, not where
+        e->trace.start(std::filesystem::u8path(path),
+                       {{"engine", romm_version_string()}, {"settings", std::move(settings)}});
+    });
+}
+romm_result_t romm_engine_stop_trace(romm_engine_t* e) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    return protect([&] { e->trace.stop(); });
+}
+romm_result_t romm_engine_trace_frame(romm_engine_t* e, uint64_t nanoseconds) {
+    if (!e)
+        return ROMM_ERROR_INVALID_ARGUMENT;
+    if (!e->trace.on())
+        return ROMM_OK;
+    return protect([&] {
+        Trace::Record r;
+        r.kind = Trace::Kind::frame;
+        const auto now = Trace::Clock::now();
+        e->trace.add(r, 0, now - std::chrono::nanoseconds(nanoseconds), now);
     });
 }
 romm_result_t romm_engine_prefetch_file(romm_engine_t* e, romm_file_id_t id) {

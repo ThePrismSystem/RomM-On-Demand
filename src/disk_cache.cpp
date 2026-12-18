@@ -100,9 +100,10 @@ bool write_file(const fs::path& path, const void* data, std::size_t size, const 
 }
 } // namespace
 DiskCache::DiskCache(fs::path directory, std::uint64_t max, std::size_t block, FreeSpace free_space,
-                     std::uint64_t reserve, std::size_t max_pending)
+                     std::uint64_t reserve, std::size_t max_pending, Trace* trace)
     : max_bytes(max), root_(std::move(directory) / folder), block_size_(block),
-      free_space_(std::move(free_space)), reserve_(reserve), max_pending_(max_pending) {
+      free_space_(std::move(free_space)), reserve_(reserve), max_pending_(max_pending),
+      trace_(trace) {
     if (!block)
         throw std::invalid_argument("Invalid storage cache block size");
     if (!free_space_)
@@ -486,9 +487,24 @@ void DiskCache::store(const Job& job) {
             return;
         victims = evict_locked(needed);
     }
+    // Adds what the writer thread did to the recording, if there is one.
+    auto started = Trace::Clock::now();
+    auto record = [&](Trace::Kind kind, std::uint64_t bytes, std::uint8_t detail) {
+        if (!trace_ || !trace_->on())
+            return;
+        Trace::Record r;
+        r.kind = kind;
+        r.offset = job.block * block_size_;
+        r.size = static_cast<std::uint32_t>(bytes);
+        r.detail = detail;
+        trace_->add(r, job.id, started);
+        started = Trace::Clock::now();
+    };
     std::error_code ec;
     for (const auto& v : victims)
         fs::remove(v, ec);
+    if (!victims.empty())
+        record(Trace::Kind::storage_delete, victims.size() * block_size_, Trace::background);
     const auto dir = root_ / file.dir;
     const auto path = block_path(file.dir, job.block);
     auto tmp = path;
@@ -518,6 +534,7 @@ void DiskCache::store(const Job& job) {
     }
     if (!kept)
         fs::remove(tmp, ec);
+    record(Trace::Kind::storage_write, size, Trace::background | (kept ? 0 : Trace::failed));
 }
 void DiskCache::remove(std::uint64_t id) {
     std::lock_guard<std::mutex> lock(mutex_);

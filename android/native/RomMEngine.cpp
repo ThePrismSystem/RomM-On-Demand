@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "RomMEngine.h"
+#include "RomMFrameTimer.h"
 
 #include <array>
 #include <atomic>
@@ -36,6 +37,10 @@ std::unordered_set<std::uint64_t> s_opened;
 // The game being played, for the streaming stats panel; 0 before any RomM game boots.
 std::atomic<std::uint64_t> s_played_file = 0;
 StreamStats s_stats;
+
+std::atomic<bool> s_recording = false;
+std::mutex s_frames_mutex;
+FrameTimer s_frames;
 
 std::optional<FileSample> PollFile(romm_engine_t* engine, std::uint64_t file_id)
 {
@@ -107,6 +112,44 @@ void SetPlayedFile(std::uint64_t file_id)
   s_stats.Reset();
 }
 
+romm_result_t StartTrace(const std::string& path)
+{
+  romm_engine_t* const engine = s_engine.load();
+  if (!engine)
+    return ROMM_ERROR_INVALID_STATE;
+  const romm_result_t result = romm_engine_start_trace(engine, path.c_str());
+  {
+    std::lock_guard lock(s_frames_mutex);
+    s_frames = {};
+  }
+  s_recording.store(result == ROMM_OK);
+  return result;
+}
+
+void StopTrace()
+{
+  romm_engine_t* const engine = s_engine.load();
+  if (s_recording.exchange(false) && engine)
+    romm_engine_stop_trace(engine);
+}
+
+void FrameShown()
+{
+  if (!s_recording.load(std::memory_order_relaxed))
+    return;
+  std::optional<FrameTimer::Clock::duration> slow;
+  {
+    std::lock_guard lock(s_frames_mutex);
+    slow = s_frames.Shown(FrameTimer::Clock::now());
+  }
+  if (slow)
+  {
+    romm_engine_trace_frame(
+        s_engine.load(),
+        static_cast<std::uint64_t>(std::chrono::nanoseconds(*slow).count()));
+  }
+}
+
 std::vector<std::uint64_t> TakeOpenedFileIds()
 {
   std::unordered_set<std::uint64_t> opened;
@@ -136,7 +179,10 @@ std::vector<Line> PanelLines()
         s_stats.Sampled(*sample, now);
     }
   }
-  return s_stats.Lines(now);
+  std::vector<Line> lines = s_stats.Lines(now);
+  if (!lines.empty() && s_recording.load())
+    lines.push_back({"Recording streaming trace"});
+  return lines;
 }
 
 std::unique_ptr<OpenFile> OpenFile::Open(std::string_view path)

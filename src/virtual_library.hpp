@@ -100,7 +100,12 @@ class VirtualLibrary {
         std::lock_guard<std::mutex> lock(mutex_);
         return open_locked(paths_.at(path));
     }
-    BlockCache::Bytes read_at(uint64_t h, uint64_t offset, size_t size) {
+    // What the recording needs to know about a read.
+    struct ReadInfo {
+        uint64_t file = 0, file_size = 0;
+        uint8_t source = 0; // Trace::Source bits
+    };
+    BlockCache::Bytes read_at(uint64_t h, uint64_t offset, size_t size, ReadInfo* info = nullptr) {
         Json file;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -109,7 +114,11 @@ class VirtualLibrary {
                 throw InvalidHandle();
             file = files_.at(i->second.id);
         }
-        auto data = cache_.read(file, offset, size);
+        if (info) {
+            info->file = file.at("file_id").get<uint64_t>();
+            info->file_size = file.at("size_bytes").get<uint64_t>();
+        }
+        auto data = cache_.read(file, offset, size, info ? &info->source : nullptr);
         if (data.empty())
             return data;
         std::lock_guard<std::mutex> lock(mutex_);

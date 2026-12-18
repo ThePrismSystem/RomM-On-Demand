@@ -148,8 +148,12 @@ object RomMSaveSync {
         val gate = BootGate()
         val work = RomMManager.scope.async {
             if (RomMPaths.isRomMPath(path)) {
-                if (RomMManager.ensureConnected()) RomMPaths.fileId(path)?.let { RomMNative.prefetchFile(it) }
-                else toast(R.string.romm_stream_unavailable)
+                if (RomMManager.ensureConnected()) {
+                    RomMManager.startTrace(path)
+                    RomMPaths.fileId(path)?.let { RomMNative.prefetchFile(it) }
+                } else {
+                    toast(R.string.romm_stream_unavailable)
+                }
             }
             val target = resolve(path) ?: return@async null
             markPending(target)
@@ -198,6 +202,7 @@ object RomMSaveSync {
     /** Runs on the emulation thread after the game has stopped; uploads in the background. */
     @JvmStatic
     fun afterExit(path: String) {
+        RomMManager.stopTrace(path)
         RomMManager.scope.launch {
             val target = resolve(path) ?: return@launch
             runCatching { transfers.withLock { push(target) } }

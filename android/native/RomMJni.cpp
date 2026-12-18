@@ -220,6 +220,17 @@ JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_prefetchFil
                   NO_ENGINE;
 }
 
+JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_startTrace(JNIEnv* env, jclass,
+                                                                                 jstring path)
+{
+  return Engine() ? RomM::StartTrace(FromJString(env, path)) : NO_ENGINE;
+}
+
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_stopTrace(JNIEnv*, jclass)
+{
+  RomM::StopTrace();
+}
+
 JNIEXPORT jintArray JNICALL Java_io_github_theprismsystem_romm_RomMNative_refreshCatalog(
     JNIEnv* env, jclass, jboolean reuse_staged)
 {

@@ -80,5 +80,7 @@
     <string name="romm_sync_failed">Couldn\'t sync saves with RomM. They\'ll upload next time.</string>
     <string name="romm_streaming_stats">Show RomM Streaming Stats</string>
     <string name="romm_streaming_stats_description">Shows, for a game streamed from RomM, how much of it is in memory and in the storage cache, the download speed, and when the game waits on the network.</string>
+    <string name="romm_record_trace">Record streaming trace</string>
+    <string name="romm_record_trace_description">Notes when a streamed game reads data and when it waits, to find out what slows it down. Holds no game names and no sign-in. The last 10 sessions are kept in this app\'s RomM/traces folder. Applies to the next game you start.</string>
     <string name="romm_saves_menu_description">Choose which RomM save to put on this device</string>
 </resources>

@@ -62,6 +62,7 @@ add_library(
     src/catalog_sync.cpp
     src/streaming.cpp
     src/disk_cache.cpp
+    src/trace.cpp
 )
 
 if(ROMM_CRYPTO_MBEDTLS)
@@ -174,6 +175,7 @@ if(ROMM_BUILD_TESTS)
         tests/test_catalog_sync.cpp
         tests/test_streaming.cpp
         tests/test_disk_cache.cpp
+        tests/test_trace.cpp
     )
 
     target_include_directories(
@@ -188,6 +190,8 @@ if(ROMM_BUILD_TESTS)
     # Their test server uses POSIX sockets.
     if(NOT WIN32)
         target_sources(romm_cpp_tests PRIVATE tests/test_engine_connected.cpp)
+        target_include_directories(romm_cpp_tests PRIVATE src)
+        target_link_libraries(romm_cpp_tests PRIVATE nlohmann_json::nlohmann_json)
         target_sources(romm_http_tests PRIVATE tests/test_http_transfer.cpp)
     endif()
 
@@ -197,6 +201,7 @@ if(ROMM_BUILD_TESTS)
         android/native/RomMEngine.cpp
         android/native/RomMStreamStats.cpp
         android/native/tests/RomMEngineTest.cpp
+        android/native/tests/RomMFrameTimerTest.cpp
         android/native/tests/RomMStreamStatsTest.cpp
     )
 

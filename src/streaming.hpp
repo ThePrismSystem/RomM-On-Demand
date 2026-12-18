@@ -1,11 +1,13 @@
 #pragma once
 #include "romm_api.hpp"
+#include "trace.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <list>
 #include <memory>
 #include <set>
 #include <mutex>
+#include <optional>
 #include <chrono>
 namespace romm {
 class DiskCache;
@@ -52,17 +54,22 @@ class BlockCache {
     using Bytes = std::vector<unsigned char>;
     // Cached blocks are shared with their readers, so that no block is copied under the lock.
     using Block = std::shared_ptr<const Bytes>;
+    struct DiskBlock {
+        Block data;
+        std::string tag;
+    };
     using Json = RomMApi::Json;
     using Key = std::pair<std::uint64_t, std::uint64_t>;
     BlockCache(RomMApi&, RequestScheduler&, std::size_t block = 1048576,
                std::size_t capacity = 2147483648ULL, unsigned attempts = 3, double delay = .5,
-               HttpOptions options = {}, DiskCache* disk = nullptr);
+               HttpOptions options = {}, DiskCache* disk = nullptr, Trace* trace = nullptr);
     Bytes fetch(const Json&, std::uint64_t, bool background = false,
                 const std::atomic_bool* cancel = nullptr);
     // Bytes from the start of block `first`: that block alone when it is cached, otherwise it and
     // the missing blocks after it, up to `last`, downloaded in one request.
+    // Adds to `source` where the data came from, as Trace::Source bits.
     Block fetch_run(const Json&, std::uint64_t first, std::uint64_t last, bool background = false,
-                    const std::atomic_bool* cancel = nullptr);
+                    const std::atomic_bool* cancel = nullptr, std::uint8_t* source = nullptr);
     // The most blocks one request may download.
     std::uint64_t run_blocks() const;
     // The larger of the RAM cache and a usable storage cache.
@@ -76,9 +83,13 @@ class BlockCache {
     // Moves a stored block to RAM, after the game's own reads from storage. Returns false when that
     // needs room and `evict` doesn't allow making some.
     bool load_stored(const Json&, std::uint64_t block, bool evict, const std::atomic_bool* cancel);
+    // The recording to add to, or null while there is none.
+    Trace* trace() const {
+        return trace_ && trace_->on() ? trace_ : nullptr;
+    }
     // The game's reads that are waiting for storage.
     unsigned storage_reads();
-    Bytes read(const Json&, std::uint64_t offset, std::size_t size);
+    Bytes read(const Json&, std::uint64_t offset, std::size_t size, std::uint8_t* source = nullptr);
     bool verify(const Json&);
     // Whether a block is in RAM or in the storage cache.
     bool contains(Key);
@@ -99,6 +110,7 @@ class BlockCache {
     double delay_;
     HttpOptions options_;
     DiskCache* disk_;
+    Trace* trace_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::set<Key> pending_; // on their way to RAM
@@ -129,6 +141,9 @@ class BlockCache {
     void invalidate(std::uint64_t, StreamCode);
     // Adds a block to RAM, evicting the least recently used blocks to make room.
     void insert_locked(Key, Block);
-    Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*);
+    Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*,
+               std::uint8_t& source);
+    // Reads a block from storage, for the recording too.
+    std::optional<DiskBlock> from_storage(Key, bool background);
 };
 } // namespace romm

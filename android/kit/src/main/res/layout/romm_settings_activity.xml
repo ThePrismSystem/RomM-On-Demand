@@ -328,6 +328,19 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:text="@string/romm_storage_clear" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/romm_record_trace"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/romm_record_trace" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/romm_record_trace_description"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </LinearLayout>
