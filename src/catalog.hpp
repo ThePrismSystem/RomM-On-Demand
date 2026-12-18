@@ -37,6 +37,8 @@ class Catalog {
 
     Json list_files(const Platforms& platforms = std::nullopt) const;
 
+    Json list_firmware() const;
+
     std::optional<Json> lookup(const std::string& virtual_path,
                                const Platforms& platforms = std::nullopt) const;
 

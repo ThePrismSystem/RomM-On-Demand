@@ -152,3 +152,46 @@ TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {
 
     EXPECT_THROW(romm::synchronize_catalog(catalog, api), romm::AuthenticationError);
 }
+
+TEST_F(CatalogSyncTest, KeepsTheStoredFirmwareWhenTheServerCannotListIt) {
+    const auto firmware = list_of(GAMECUBE_FIRMWARE, PLAYSTATION_FIRMWARE);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    romm::synchronize_catalog(catalog, server_with_firmware(firmware));
+    const auto stored = catalog.list_files();
+    ASSERT_EQ(catalog.stats().at("firmware_files"), 2);
+
+    // Answers with an error, with something other than a list, and with no JSON at all.
+    for (const auto& api : {server_with_firmware("{}", 500), server_with_firmware("{}"),
+                            server_with_firmware("<html>")}) {
+        ASSERT_NO_THROW(romm::synchronize_catalog(catalog, api));
+
+        EXPECT_EQ(catalog.list_files(), stored);
+        EXPECT_EQ(catalog.get_info("firmware_count"), "2");
+    }
+}
+
+TEST_F(CatalogSyncTest, RemovesTheStoredFirmwareWhenTheServerHasNone) {
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    romm::synchronize_catalog(catalog, server_with_firmware(list_of(GAMECUBE_FIRMWARE, "{}")));
+    ASSERT_EQ(catalog.stats().at("firmware_files"), 1);
+
+    romm::synchronize_catalog(catalog, server_with_firmware("[]"));
+
+    EXPECT_EQ(catalog.stats().at("files"), 1);
+    EXPECT_EQ(catalog.stats().at("firmware_files"), 0);
+}
+
+TEST_F(CatalogSyncTest, TakesTheFirmwareForANewCatalogFromTheCurrentOne) {
+    Catalog current(directory / "catalog.db");
+    current.initialize();
+    romm::synchronize_catalog(current, server_with_firmware(list_of(GAMECUBE_FIRMWARE, "{}")));
+    Catalog refreshed(directory / "refreshed.db");
+    refreshed.initialize();
+
+    romm::synchronize_catalog(refreshed, server_with_firmware("{}", 500), 100, &current);
+
+    EXPECT_EQ(refreshed.list_files(), current.list_files());
+    EXPECT_EQ(refreshed.stats().at("firmware_files"), 1);
+}

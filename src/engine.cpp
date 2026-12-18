@@ -439,8 +439,9 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             try {
                 Catalog staged(e->staged_path / "catalog.db");
                 staged.initialize();
+                const Catalog current(e->catalog_path);
                 synchronize_catalog(staged, *e->api,
-                                    e->settings["catalog"]["page_size"].get<uint64_t>());
+                                    e->settings["catalog"]["page_size"].get<uint64_t>(), &current);
             } catch (...) {
                 std::error_code ec;
                 std::filesystem::remove_all(e->staged_path, ec);

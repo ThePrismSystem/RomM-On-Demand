@@ -9,6 +9,7 @@
 #include <ctime>
 #include <sstream>
 #include <iomanip>
+#include <optional>
 namespace romm {
 using Json = Catalog::Json;
 std::string catalog_identity(const RomMApi& api) {
@@ -120,21 +121,27 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
-// The server's firmware, or none when it can't list it, so that the games still sync. Losing the
-// connection is different: the sync fails then, and keeps what is stored.
-static Json list_firmware(const RomMApi& api) {
+// The server's firmware, or nothing when it answers with an error or something other than a list.
+// The games still sync then, and the stored firmware stays. A lost connection fails the whole sync,
+// which leaves the stored catalog as it is.
+static std::optional<Json> list_firmware(const RomMApi& api) {
     try {
         return api.get_firmware();
     } catch (const HttpStatusError&) {
-        return Json::array();
+        return std::nullopt;
     } catch (const HttpProtocolError&) {
-        return Json::array();
+        return std::nullopt;
     }
 }
 
-static Json discover_firmware(const RomMApi& api) {
+static Json discover_firmware(const RomMApi& api, const Catalog& stored) {
     auto result = Json::array();
-    const auto firmware = list_firmware(api);
+    const auto listed = list_firmware(api);
+
+    if (!listed)
+        return stored.list_firmware();
+
+    const auto& firmware = *listed;
 
     if (firmware.empty())
         return result;
@@ -194,7 +201,8 @@ static Json discover_firmware(const RomMApi& api) {
     return result;
 }
 
-Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size) {
+Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size,
+                                  const Catalog* stored) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
     if (old && *old != identity)
@@ -251,7 +259,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
             }
         },
         page_size);
-    const auto firmware = discover_firmware(api);
+    const auto firmware = discover_firmware(api, stored ? *stored : catalog);
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
