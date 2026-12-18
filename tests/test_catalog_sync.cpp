@@ -193,3 +193,37 @@ TEST_F(CatalogSyncTest, RejectedCredentialsStillFailTheSync) {
 
     EXPECT_THROW(romm::synchronize_catalog(catalog, api), romm::AuthenticationError);
 }
+
+TEST_F(CatalogSyncTest, KeepsEveryPlayableVersionOfAGame) {
+    auto page = Catalog::Json::parse(GAMECUBE_PAGE);
+    auto& files = page["items"][0]["files"];
+    const auto game = files[0];
+    files = Catalog::Json::array();
+    std::uint64_t id = 20;
+    const std::vector<std::string> categories = {
+        "game", "update",      "dlc",       "hack",   "mod",         "demo",       "translation",
+        "prototype", "manual", "walkthrough", "patch", "cheat", "soundtrack", "screenshot"};
+    for (const auto& category : categories) {
+        auto file = game;
+        file["id"] = id++;
+        file["category"] = category;
+        file["file_name"] = category + ".rvz";
+        file["full_path"] = "roms/gc/Game.rvz/" + category + ".rvz";
+        files.push_back(file);
+    }
+    const auto body = page.dump();
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const auto& url, const auto&, const auto&) {
+                    return response(url.find("/api/firmware") != std::string::npos ? "[]" : body);
+                });
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+
+    romm::synchronize_catalog(catalog, api);
+
+    std::set<std::string> kept;
+    for (const auto& file : catalog.list_files())
+        kept.insert(file.at("category").get<std::string>());
+    EXPECT_EQ(kept, (std::set<std::string>{"game", "update", "dlc", "hack", "mod", "demo",
+                                           "translation", "prototype"}));
+}

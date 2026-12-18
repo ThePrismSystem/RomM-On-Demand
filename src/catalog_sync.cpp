@@ -83,10 +83,14 @@ static bool supported_rom_file(const Json& file) {
     if (flag(file, "missing_from_fs"))
         return false;
 
+    // RomM's categories for files that can be played or installed; the others are manuals,
+    // patches, cheats and media.
+    static const std::set<std::string> content = {"game", "update",      "dlc",       "hack", "mod",
+                                                  "demo", "translation", "prototype"};
     const auto category = optional(file, "category");
 
-    return category.is_null() || category == "game" ||
-           category == "update" || category == "dlc";
+    return category.is_null() ||
+           (category.is_string() && content.count(category.get<std::string>()));
 }
 
 static bool safe_segment(const std::string& value) {

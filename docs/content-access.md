@@ -7,6 +7,7 @@ Introduced in RomM-On-Demand 1.2.0.
 - Base games
 - Game updates
 - Downloadable content (DLC)
+- Hacks, mods, demos, translations and prototypes
 - BIOS
 - Firmware
 
