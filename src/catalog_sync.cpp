@@ -1,5 +1,6 @@
 #include "catalog_sync.hpp"
 #include "content_id.hpp"
+#include <algorithm>
 #include <map>
 #ifdef ROMM_CRYPTO_MBEDTLS
 #include <mbedtls/md.h>
@@ -137,8 +138,13 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
-static Json discover_firmware(const RomMApi& api) {
+static Json discover_firmware(const RomMApi& api,
+                              const std::optional<std::vector<std::uint64_t>>& platform_ids) {
     auto result = Json::array();
+
+    if (platform_ids && platform_ids->empty())
+        return result;
+
     const auto firmware = api.get_firmware();
 
     if (firmware.empty())
@@ -168,6 +174,10 @@ static Json discover_firmware(const RomMApi& api) {
         const auto remote_id = number(file.at("id")).get<std::uint64_t>();
         const auto platform_id =
             number(file.at("platform_id")).get<std::uint64_t>();
+
+        if (platform_ids && std::find(platform_ids->begin(), platform_ids->end(), platform_id) ==
+                                platform_ids->end())
+            continue;
 
         const auto& folder = platform_folders.at(platform_id);
         const auto filename = file.at("file_name").get<std::string>();
@@ -255,7 +265,7 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                                  {"chd_sha1_hash", optional(f, "chd_sha1_hash")}});
             }
         });
-    const auto firmware = discover_firmware(api);
+    const auto firmware = discover_firmware(api, platform_ids);
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
