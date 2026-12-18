@@ -324,6 +324,7 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Authenticate");
         if (e->session_profile)
             api->authenticate();
+        api->log_in();
         ROMM_CONNECT_STAGE("Prepare state directory");
         std::filesystem::create_directories(e->root);
         ROMM_CONNECT_STAGE("Calculate catalog identity");
