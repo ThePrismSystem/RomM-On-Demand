@@ -43,6 +43,13 @@ std::optional<std::uint64_t> KnownSize(std::string_view path);
 // starts afresh with each call.
 void SetPlayedFile(std::uint64_t file_id);
 
+// Records the reads, downloads and slow frames to a file until StopTrace.
+romm_result_t StartTrace(const std::string& path);
+void StopTrace();
+
+// The host calls this once per frame of the game. It costs next to nothing without a recording.
+void FrameShown();
+
 // The ids of catalog files opened since the last call, for game-list scan progress.
 std::vector<std::uint64_t> TakeOpenedFileIds();
 

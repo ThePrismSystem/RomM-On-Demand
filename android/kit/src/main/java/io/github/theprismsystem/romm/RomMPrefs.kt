@@ -60,6 +60,11 @@ class RomMPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SYNC_STATES, true)
         set(value) = prefs.edit().putBoolean(KEY_SYNC_STATES, value).apply()
 
+    /** Whether each streamed game's session is recorded, see [TraceFiles]. */
+    var recordTrace: Boolean
+        get() = prefs.getBoolean(KEY_RECORD_TRACE, false)
+        set(value) = prefs.edit().putBoolean(KEY_RECORD_TRACE, value).apply()
+
     /** The RAM cache in GB, one of [CacheSettings.RAM_CHOICES_GB]; an older size in MiB carries over. */
     var ramCacheGb: Int
         get() = when {
@@ -131,6 +136,7 @@ class RomMPrefs(context: Context) {
         private const val KEY_RAM_GB = "ram_cache_gb"
         private const val KEY_STORAGE_GB = "storage_cache_gb"
         private const val KEY_STORAGE_LOCATION = "storage_location"
+        private const val KEY_RECORD_TRACE = "record_trace"
         private const val KEY_LAST_SYNC = "last_sync"
         private const val KEY_LAST_CATALOG_SYNC = "last_catalog_sync"
     }

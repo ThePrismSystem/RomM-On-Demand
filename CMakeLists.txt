@@ -201,6 +201,7 @@ if(ROMM_BUILD_TESTS)
         android/native/RomMEngine.cpp
         android/native/RomMStreamStats.cpp
         android/native/tests/RomMEngineTest.cpp
+        android/native/tests/RomMFrameTimerTest.cpp
         android/native/tests/RomMStreamStatsTest.cpp
     )
 

@@ -43,6 +43,11 @@ object RomMNative {
     /** Downloads the whole file in the background from the moment the host opens it, and shows it in the stats panel. */
     @JvmStatic external fun prefetchFile(fileId: Long): Int
 
+    /** Records the engine's reads and downloads and the host's slow frames to [path] until [stopTrace]. */
+    @JvmStatic external fun startTrace(path: String): Int
+
+    @JvmStatic external fun stopTrace()
+
     /** Returns [result, published]. */
     @JvmStatic external fun refreshCatalog(reuseStaged: Boolean): IntArray
 

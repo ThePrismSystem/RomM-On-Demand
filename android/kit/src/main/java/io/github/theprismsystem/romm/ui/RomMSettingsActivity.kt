@@ -268,6 +268,10 @@ class RomMSettingsActivity : AppCompatActivity() {
     }
 
     private fun setUpCache() {
+        findViewById<MaterialSwitch>(R.id.romm_record_trace).apply {
+            isChecked = prefs.recordTrace
+            setOnCheckedChangeListener { _, checked -> prefs.recordTrace = checked }
+        }
         val ram = findViewById<ChipGroup>(R.id.romm_ram_choices)
         for (gb in CacheSettings.RAM_CHOICES_GB) {
             ram.addView(choiceChip(ram, getString(R.string.romm_cache_gb, gb), gb, gb == prefs.ramCacheGb))

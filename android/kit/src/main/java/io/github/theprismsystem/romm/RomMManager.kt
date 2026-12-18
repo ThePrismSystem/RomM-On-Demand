@@ -330,6 +330,24 @@ object RomMManager {
 
     fun engineStats(): String? = if (connected) RomMNative.stats() else null
 
+    @Volatile private var recordedPath: String? = null
+
+    /** Records the session of the RomM game that is starting, if the player turned that on. */
+    fun startTrace(path: String) {
+        if (!prefs.recordTrace) return
+        val files = appContext.getExternalFilesDir(null) ?: return
+        val result = RomMNative.startTrace(TraceFiles.next(File(files, TraceFiles.FOLDER), System.currentTimeMillis()).path)
+        if (result == RomMNative.OK) recordedPath = path
+        else Log.w(TAG, "Recording the session failed: ${RomMNative.resultString(result)}")
+    }
+
+    /** Ends the recording of the game that has stopped. */
+    fun stopTrace(path: String) {
+        if (recordedPath != path) return
+        recordedPath = null
+        RomMNative.stopTrace()
+    }
+
     private fun initializeEngine() {
         if (engineReady) return
         val stateDir = File(rommDirectory(), "engine").apply { mkdirs() }
