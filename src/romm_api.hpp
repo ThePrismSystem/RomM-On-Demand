@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -23,6 +24,10 @@ class RomMApi {
 
     // Checks the credentials by requesting the platform list, and returns it.
     Json authenticate() const;
+    // Starts a login session for the requests that follow. RomM takes about 200 ms to check a
+    // password, and does so for every request without a session. Not an error when it fails: the
+    // password goes along with every request.
+    void log_in() const;
     void cancel() noexcept {
         cancelled_.store(true);
     }
@@ -55,6 +60,9 @@ class RomMApi {
   private:
     Json get_json(const std::string& endpoint,
                   bool optional_resource = false) const;
+    // Sends a request with the login session, if there is one.
+    HttpResponse send(const std::string& url, std::map<std::string, std::string> headers,
+                      const HttpOptions& options) const;
 
     std::string server_;
     std::string username_;
@@ -62,6 +70,9 @@ class RomMApi {
     Transport transport_;
     bool allow_http_{false};
     std::atomic_bool cancelled_{false};
+    mutable std::mutex session_mutex_;
+    mutable std::string session_;        // the cookie to send
+    mutable bool session_lost_ = false; // the server no longer knows the session
 };
 
 } // namespace romm

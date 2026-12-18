@@ -100,6 +100,21 @@ TEST_F(ConnectedEngine, ConnectingAsksForThePlatformsOnce) {
     EXPECT_EQ(server.platform_requests, before + 1);
     EXPECT_TRUE(has(everything(), "scph.bin"));
 }
+TEST_F(ConnectedEngine, SendsThePasswordOnlyUntilItHasASession) {
+    ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 1), ROMM_OK);
+    EXPECT_EQ(server.logins, 0u);
+    auto before = server.password_checks.load();
+    ASSERT_EQ(romm_engine_connect(engine, 1), ROMM_OK);
+    romm_handle_t handle;
+    char data[16];
+    std::size_t count = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &handle), ROMM_OK);
+    ASSERT_EQ(romm_engine_read_at(engine, handle, 0, data, sizeof data, &count), ROMM_OK);
+    EXPECT_EQ(count, sizeof data);
+    EXPECT_EQ(server.logins, 1u);
+    EXPECT_EQ(server.password_checks, before + 1);
+}
 TEST_F(ConnectedEngine, KeepsTheFirmwareWhenItsListIsCutOff) {
     open();
     ASSERT_TRUE(has(everything(), "scph.bin"));

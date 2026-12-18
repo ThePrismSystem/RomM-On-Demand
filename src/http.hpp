@@ -22,6 +22,8 @@ struct HttpOptions {
     long transfer_timeout_ms = 60000;
     std::size_t maximum_response_bytes = 32 * 1024 * 1024;
     bool allow_http = false;
+    // Sends a POST without a body instead of a GET.
+    bool post = false;
     std::function<bool()> cancelled;
     // Called with the response so far whenever more of its body has arrived. What it throws ends
     // the request and reaches the caller of get().

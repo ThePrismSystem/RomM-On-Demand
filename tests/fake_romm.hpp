@@ -25,7 +25,9 @@ class FakeRomM {
     // Requests that are waiting because of a hold.
     std::atomic<unsigned> held{0};
     std::atomic_bool drop_firmware{false};
-    std::atomic<unsigned> platform_requests{0}, list_requests{0};
+    std::atomic<unsigned> platform_requests{0}, list_requests{0}, logins{0};
+    // Requests for which a server would have to check the password.
+    std::atomic<unsigned> password_checks{0};
 
     FakeRomM() {
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -133,10 +135,20 @@ class FakeRomM {
             if (n <= 0)
                 return;
             request.append(buffer, static_cast<std::size_t>(n));
-            if (request[0] != 'G')
+            if (request[0] != 'G' && request[0] != 'P')
                 return;
         }
-        auto path = request.substr(4, request.find(' ', 4) - 4);
+        auto target = request.find(' ') + 1;
+        auto path = request.substr(target, request.find(' ', target) - target);
+        if (path == "/api/login" && request[0] == 'P') {
+            ++logins;
+            send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n"
+                         "Set-Cookie: romm_csrftoken=c; path=/\r\n"
+                         "Set-Cookie: romm_session=s1; path=/\r\n\r\nnull");
+            return;
+        }
+        if (request.find("\r\nCookie: romm_session=s1\r\n") == std::string::npos)
+            ++password_checks;
         if (path.rfind("/api/platforms", 0) == 0) {
             ++platform_requests;
             json(socket, R"([{"id":7,"slug":"ngc","fs_slug":"gc"},{"id":9,"slug":"psx","fs_slug":"psx"}])");
