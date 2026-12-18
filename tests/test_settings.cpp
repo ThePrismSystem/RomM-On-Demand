@@ -218,3 +218,21 @@ TEST_F(SettingsPersistence, FailedReplacementCleansTemporaryFile) {
 
     EXPECT_EQ(count, 1u);
 }
+
+TEST(SettingsValidation, StorageCacheDefaults) {
+    EXPECT_EQ(default_settings()["cache"]["disk"],
+              (romm::Settings{{"path", ""}, {"max_size_mib", 4096}}));
+}
+
+TEST(SettingsValidation, RejectsAStorageCacheSmallerThanABlock) {
+    EXPECT_THROW(normalize_settings({{"cache",
+                                      {{"block_size_mib", 2.0},
+                                       {"disk", {{"path", "/x"}, {"max_size_mib", 1}}}}}}),
+                 std::invalid_argument);
+}
+
+TEST(SettingsValidation, AllowsATinyLimitWhenStorageIsOff) {
+    EXPECT_NO_THROW(normalize_settings({{"cache",
+                                         {{"block_size_mib", 2.0},
+                                          {"disk", {{"path", ""}, {"max_size_mib", 1}}}}}}));
+}

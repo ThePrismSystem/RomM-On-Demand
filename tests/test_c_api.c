@@ -48,6 +48,7 @@ int main(void) {
     CHECK(romm_engine_file_stats(NULL, 1, NULL, 0, &required) == ROMM_ERROR_INVALID_ARGUMENT);
     CHECK(romm_engine_file_stats(engine, 1, NULL, 0, NULL) == ROMM_ERROR_INVALID_ARGUMENT);
     CHECK(romm_engine_file_stats(engine, 1, NULL, 0, &required) == ROMM_ERROR_INVALID_STATE);
+    CHECK(romm_engine_clear_disk_cache(NULL) == ROMM_ERROR_INVALID_ARGUMENT);
     CHECK(romm_engine_refresh_catalog(engine, 0, &published) == ROMM_ERROR_INVALID_STATE);
     CHECK(published == 0);
     CHECK(romm_engine_disconnect(engine) == ROMM_OK);

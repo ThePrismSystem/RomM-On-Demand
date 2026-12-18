@@ -16,6 +16,7 @@ See [Unified Content Access](docs/content-access.md) for supported content types
 - Persistent local catalog metadata and platform-filtered library discovery.
 - Seekable, read-only access to games, updates, DLC, BIOS and firmware using 64-bit file identifiers and offsets.
 - Bounded RAM block cache, concurrent request deduplication and progressive background downloading.
+- Optional storage cache that keeps downloaded data between runs.
 - Catalog refresh, configurable cache settings and streaming statistics.
 - Encrypted saved connection profiles or host-managed session credentials.
 
@@ -253,9 +254,21 @@ The platform list passed to `romm_engine_create` (RomM slugs or folder names) li
 
 When a game starts, `romm_engine_prefetch_file` marks its file: while the file is open, all of it downloads in the background instead of only after a number of reads. The mark stays until another file replaces it.
 
-`cache.block_size_mib` can be a fraction, in steps of 0.0625 (64 KiB). Small blocks answer small reads sooner, and consecutive missing blocks are still fetched in one request. Versions up to 1.2.0 can't read a configuration with a fractional block size.
+`cache.block_size_mib` can be a fraction, in steps of 0.0625 (64 KiB). Small blocks answer small reads sooner, and consecutive missing blocks are still fetched in one request. Versions up to 1.2.0 can't read a configuration with a fractional block size or a storage cache.
 
 See [romm.h](include/romm/romm.h) for all public declarations and API contracts.
+
+### Storage cache
+
+Set `cache.disk.path` to a directory to keep downloaded blocks there, up to `cache.disk.max_size_mib`:
+
+```json
+{"cache": {"disk": {"path": "/path/to/directory", "max_size_mib": 16384}}}
+```
+
+It is off by default. The engine only uses the `romm-cache-v1` folder inside that directory, deletes the data read longest ago when the limit is reached, and leaves 1 GiB of the drive free. Files that change on the server are downloaded again. Use a directory of its own for each engine instance.
+
+Changing or clearing the path deletes the old `romm-cache-v1` folder, and `romm_engine_clear_disk_cache` empties the current one.
 
 ## Validators
 
@@ -316,7 +329,7 @@ See the [distribution and versioning policy](docs/engine-distribution.md).
 
 ## Storage and security
 
-Catalog metadata and settings persist in the supplied state directory. ROM payloads are cached in RAM; the configured cache capacity limits cached payload, not total process memory. OS swapping and host application behavior can write data to disk.
+Catalog metadata and settings persist in the supplied state directory. ROM payloads are cached in RAM and, with the storage cache turned on, unencrypted in its directory; the configured capacities limit cached payload, not total process memory. OS swapping and host application behavior can write data to disk.
 
 Saved credentials are encrypted using AES-GCM with a local key. Filesystem access controls remain important: access to both the encrypted profile and its key can expose credentials. Session credentials avoid writing a connection profile to the vault and remain available until replaced, forgotten or the engine is destroyed.
 

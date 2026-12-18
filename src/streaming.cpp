@@ -1,4 +1,5 @@
 #include "streaming.hpp"
+#include "disk_cache.hpp"
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -79,8 +80,9 @@ void RequestScheduler::wake() {
     cv_.notify_all();
 }
 BlockCache::BlockCache(RomMApi& a, RequestScheduler& s, std::size_t b, std::size_t m, unsigned n,
-                       double d, HttpOptions o)
-    : block_size(b), max_size(m), api_(a), scheduler_(s), attempts_(n), delay_(d), options_(std::move(o)) {
+                       double d, HttpOptions o, DiskCache* disk)
+    : block_size(b), max_size(m), api_(a), scheduler_(s), attempts_(n), delay_(d), options_(std::move(o)),
+      disk_(disk) {
     if (!b || m < b || !n || !(d >= 0))
         throw std::invalid_argument("Invalid cache settings");
 }
@@ -91,6 +93,8 @@ void BlockCache::valid(std::uint64_t id) {
 }
 void BlockCache::invalidate(std::uint64_t id, StreamCode code) {
     invalid_[id] = code;
+    if (disk_)
+        disk_->remove(id);
     for (auto i = blocks_.begin(); i != blocks_.end();) {
         if (i->first.first == id) {
             bytes_ -= i->second.first.size();
@@ -107,6 +111,13 @@ BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
 }
 std::uint64_t BlockCache::run_blocks() const {
     return std::max<std::uint64_t>(1, std::min(max_run_bytes, max_size) / block_size);
+}
+std::uint64_t BlockCache::capacity() const {
+    return std::max<std::uint64_t>(max_size, disk_ ? disk_->capacity() : 0);
+}
+void BlockCache::attach(const Json& f) {
+    if (disk_)
+        disk_->attach(f, api_.server());
 }
 void BlockCache::insert_locked(Key key, Bytes data) {
     auto n = data.size();
@@ -157,7 +168,8 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
     // The blocks this request downloads: `b` and the missing blocks right after it.
     auto claim = [&] {
         last = b;
-        while (last < limit && !blocks_.count({id, last + 1}) && !pending_.count({id, last + 1}))
+        while (last < limit && !blocks_.count({id, last + 1}) && !pending_.count({id, last + 1}) &&
+               !(disk_ && disk_->contains(id, last + 1)))
             ++last;
         for (auto k = b; k <= last; ++k)
             pending_.insert({id, k});
@@ -185,6 +197,24 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             valid(id);
             if (blocks_.count(key))
                 return hit();
+        }
+        if (disk_) {
+            if (auto stored = disk_->read(id, b)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                valid(id);
+                if (blocks_.count(key))
+                    return hit();
+                // The rest of the file has to be the version this block came from.
+                if (!pending_.count(key) &&
+                    etags_.emplace(id, stored->tag).first->second == stored->tag) {
+                    ++disk_hits_;
+                    ++priority_[bg].disk_hits;
+                    ++files_[id].disk_hits;
+                    insert_locked(key, stored->data);
+                    cv_.notify_all();
+                    return std::move(stored->data);
+                }
+            }
         }
         RequestScheduler::Slot slot(scheduler_, bg, c);
         std::map<std::string, std::string> headers;
@@ -240,18 +270,25 @@ BlockCache::Bytes BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(block_size, count - from));
                 if (r.body.size() < from + n)
                     return;
-                Bytes block(r.body.begin() + from, r.body.begin() + from + n);
-                std::lock_guard<std::mutex> lock(mutex_);
-                valid(id);
-                if (etags_.emplace(id, tag).first->second != tag)
-                    throw StreamError(StreamCode::changed, "ETag changed");
-                insert_locked({id, next}, std::move(block));
-                pending_.erase({id, next});
-                ++next;
-                downloaded_ += n;
-                priority_[bg].bytes += n;
-                files_[id].bytes += n;
-                cv_.notify_all();
+                const auto arrived = next;
+                Bytes block(r.body.begin() + from, r.body.begin() + from + n), stored;
+                if (disk_)
+                    stored = block;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    valid(id);
+                    if (etags_.emplace(id, tag).first->second != tag)
+                        throw StreamError(StreamCode::changed, "ETag changed");
+                    insert_locked({id, arrived}, std::move(block));
+                    pending_.erase({id, arrived});
+                    ++next;
+                    downloaded_ += n;
+                    priority_[bg].bytes += n;
+                    files_[id].bytes += n;
+                    cv_.notify_all();
+                }
+                if (disk_)
+                    disk_->write(id, arrived, std::move(stored), tag, bg);
             }
         };
         try {
@@ -337,7 +374,7 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
 }
 bool BlockCache::contains(Key k) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return blocks_.count(k) != 0;
+    return blocks_.count(k) != 0 || (disk_ && disk_->contains(k.first, k.second));
 }
 void BlockCache::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -354,7 +391,11 @@ BlockCache::Json BlockCache::stats_locked() const {
             {"downloaded_bytes", downloaded_},   {"cache_hits", hits_},
             {"cache_misses", misses_},           {"http_requests", requests_},
             {"evictions", evictions_},           {"pending_waits", waits_},
-            {"pending_blocks", pending_.size()}, {"http_errors", errors_}};
+            {"pending_blocks", pending_.size()}, {"http_errors", errors_},
+            {"disk_hits", disk_hits_},
+            {"disk_bytes", disk_ ? disk_->total_bytes() : 0},
+            {"disk_max_bytes", disk_ && disk_->usable() ? disk_->max_bytes : 0},
+            {"disk_usable", disk_ && disk_->usable()}};
 }
 BlockCache::Json BlockCache::priority_stats_locked() const {
     return {{"foreground", priority_[0].json()}, {"background", priority_[1].json()}};
@@ -386,6 +427,10 @@ BlockCache::Json BlockCache::file_stats(std::uint64_t id) {
     out["total_cached_bytes"] = bytes_;
     out["max_cached_bytes"] = max_size;
     out["total_downloaded_bytes"] = downloaded_;
+    out["disk_cached_bytes"] = disk_ ? disk_->file_bytes(id) : 0;
+    out["total_disk_bytes"] = disk_ ? disk_->total_bytes() : 0;
+    out["max_disk_bytes"] = disk_ && disk_->usable() ? disk_->max_bytes : 0;
+    out["disk_usable"] = disk_ && disk_->usable();
     return out;
 }
 BlockCache::Json BlockCache::per_file_stats() {

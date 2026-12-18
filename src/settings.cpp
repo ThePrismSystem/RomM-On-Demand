@@ -17,6 +17,10 @@ Settings default_settings() {
         "cache": {
             "block_size_mib": 1.0,
             "max_size_mib": 2048,
+            "disk": {
+                "path": "",
+                "max_size_mib": 4096
+            },
             "initial_buffer_blocks": 8,
             "background_workers": 2,
             "foreground_slots": 1,
@@ -91,8 +95,10 @@ Settings merge_settings(const Settings& defaults, const Settings& supplied) {
             if (value.is_string()) {
                 const auto text = value.get<std::string>();
 
-                valid = text.find_first_not_of(" \t\r\n") != std::string::npos &&
-                        text.find('\0') == std::string::npos;
+                // An empty value is allowed only where the default is empty (meaning "off").
+                valid = text.empty() ? original.get<std::string>().empty()
+                                     : text.find_first_not_of(" \t\r\n") != std::string::npos &&
+                                           text.find('\0') == std::string::npos;
             }
         }
 
@@ -127,6 +133,12 @@ Settings normalize_settings(const Settings& values) {
     // Version 1.2.0 and older only read whole numbers of mebibytes, written without a fraction.
     if (block_size_bytes(result) % 1048576 == 0)
         result["cache"]["block_size_mib"] = block_size_bytes(result) / 1048576;
+
+    const auto& disk = cache.at("disk");
+
+    if (!disk.at("path").get<std::string>().empty() &&
+        disk.at("max_size_mib").get<double>() < cache.at("block_size_mib").get<double>())
+        throw std::invalid_argument("Invalid storage cache capacity");
 
     const auto fraction = cache.at("read_ahead").at("maximum_cache_fraction").get<double>();
 
@@ -166,7 +178,12 @@ Settings SettingsStore::load() const {
 Settings SettingsStore::save(const Settings& values) const {
     const auto normalized = normalize_settings(values);
 
-    atomic_write(path_, normalized.dump(4) + "\n", false);
+    // Version 1.2.0 and older refuse settings they don't know, so write these only when used.
+    auto saved = normalized;
+    if (saved["cache"]["disk"]["path"] == "")
+        saved["cache"].erase("disk");
+
+    atomic_write(path_, saved.dump(4) + "\n", false);
 
     return normalized;
 }

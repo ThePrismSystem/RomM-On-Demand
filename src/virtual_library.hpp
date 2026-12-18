@@ -40,6 +40,7 @@ class VirtualLibrary {
                 throw std::overflow_error("Handle space exhausted");
             h = next_++;
         }
+        cache_.attach(files_.at(id));
         handles_.emplace(h, Handle{id, std::chrono::steady_clock::now(), 0, {}});
         ++active_[id];
         if (id == played_)

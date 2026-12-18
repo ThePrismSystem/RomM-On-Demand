@@ -7,6 +7,7 @@
 #include <mutex>
 #include <chrono>
 namespace romm {
+class DiskCache;
 enum class StreamCode {
     network,
     authentication,
@@ -52,7 +53,7 @@ class BlockCache {
     using Key = std::pair<std::uint64_t, std::uint64_t>;
     BlockCache(RomMApi&, RequestScheduler&, std::size_t block = 1048576,
                std::size_t capacity = 2147483648ULL, unsigned attempts = 3, double delay = .5,
-               HttpOptions options = {});
+               HttpOptions options = {}, DiskCache* disk = nullptr);
     Bytes fetch(const Json&, std::uint64_t, bool background = false,
                 const std::atomic_bool* cancel = nullptr);
     // Bytes from the start of block `first`: that block alone when it is cached, otherwise it and
@@ -61,8 +62,13 @@ class BlockCache {
                     const std::atomic_bool* cancel = nullptr);
     // The most blocks one request may download.
     std::uint64_t run_blocks() const;
+    // The larger of the RAM cache and a usable storage cache.
+    std::uint64_t capacity() const;
+    // Lets the storage cache keep a file's blocks. Call it before reading the file.
+    void attach(const Json&);
     Bytes read(const Json&, std::uint64_t offset, std::size_t size);
     bool verify(const Json&);
+    // Whether a block is in RAM or in the storage cache.
     bool contains(Key);
     void clear();
     Json stats();
@@ -80,6 +86,7 @@ class BlockCache {
     unsigned attempts_;
     double delay_;
     HttpOptions options_;
+    DiskCache* disk_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::set<Key> pending_;
@@ -89,13 +96,15 @@ class BlockCache {
     std::map<std::uint64_t, StreamCode> invalid_;
     std::size_t bytes_ = 0;
     std::uint64_t hits_ = 0, misses_ = 0, requests_ = 0, downloaded_ = 0, evictions_ = 0,
-                  errors_ = 0, waits_ = 0;
+                  errors_ = 0, waits_ = 0, disk_hits_ = 0;
     struct Counters {
-        uint64_t requests = 0, bytes = 0, hits = 0, misses = 0, errors = 0, time_ms = 0;
+        uint64_t requests = 0, bytes = 0, hits = 0, misses = 0, errors = 0, time_ms = 0,
+                 disk_hits = 0;
         Json json() const {
             return {{"http_requests", requests}, {"downloaded_bytes", bytes},
                     {"cache_hits", hits},        {"cache_misses", misses},
-                    {"http_errors", errors},     {"http_time_ms", time_ms}};
+                    {"http_errors", errors},     {"http_time_ms", time_ms},
+                    {"disk_hits", disk_hits}};
         }
     };
     Counters priority_[2];
@@ -105,7 +114,7 @@ class BlockCache {
     Json per_file_stats_locked() const;
     void valid(std::uint64_t);
     void invalidate(std::uint64_t, StreamCode);
-    // Adds a block, evicting the least recently used blocks to make room.
+    // Adds a block to RAM, evicting the least recently used blocks to make room.
     void insert_locked(Key, Bytes);
     Bytes once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*);
 };

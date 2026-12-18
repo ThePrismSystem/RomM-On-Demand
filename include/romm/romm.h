@@ -90,11 +90,15 @@ ROMM_API romm_result_t romm_engine_close_file(romm_engine_t* engine, romm_handle
  * downloading while it is open. The mark lasts until then or until the engine disconnects.
  * Returns ROMM_ERROR_NOT_FOUND for a file that isn't in the catalog. */
 ROMM_API romm_result_t romm_engine_prefetch_file(romm_engine_t* engine, romm_file_id_t id);
-/* JSON counters for one file: its bytes in memory, downloads and requests, whether its background
- * download is running, and the cache's totals. The counters are zero for a file that wasn't read.
- * Same buffer protocol as romm_engine_stats. */
+/* JSON counters for one file: its bytes in memory and in storage, downloads and requests, whether
+ * its background download is running, and the caches' totals. The counters are zero for a file that
+ * wasn't read. Same buffer protocol as romm_engine_stats. */
 ROMM_API romm_result_t romm_engine_file_stats(romm_engine_t* engine, romm_file_id_t id,
                                               char* buffer, size_t capacity, size_t* required);
+/* Deletes what the storage cache holds: the romm-cache-v1 folder under the cache.disk.path setting,
+ * and nothing else there. Works whether or not the engine is connected. Returns ROMM_ERROR_STORAGE
+ * when the drive doesn't allow all of it. */
+ROMM_API romm_result_t romm_engine_clear_disk_cache(romm_engine_t* engine);
 
 /* Protocol discovery results. */
 typedef int32_t romm_protocol_status_t;
@@ -117,7 +121,8 @@ ROMM_API romm_result_t romm_engine_get_settings(romm_engine_t* engine, char* buf
                                                 size_t capacity, size_t* required);
 
 /* Merge supplied settings into current configuration.
- * Changes are persisted and require a disconnected engine. */
+ * Changes are persisted and require a disconnected engine.
+ * A new cache.disk.path, or an empty one, deletes the storage cache at the previous path. */
 ROMM_API romm_result_t romm_engine_set_settings(romm_engine_t* engine, const char* settings_json);
 
 /* Restore and persist default settings while disconnected. */
