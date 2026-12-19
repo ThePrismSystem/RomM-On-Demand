@@ -2,6 +2,9 @@
 #include "progressive.hpp"
 #include "catalog.hpp"
 #include "content_id.hpp"
+#include "disk_cache.hpp"
+#include "storage.hpp"
+#include <fstream>
 namespace romm {
 struct InvalidHandle : std::runtime_error {
     InvalidHandle() : std::runtime_error("Invalid file handle") {}
@@ -31,7 +34,14 @@ class VirtualLibrary {
     std::set<uint64_t> progressive_;
     uint64_t played_ = 0;
     const std::filesystem::path launches_;
-    std::map<uint64_t, std::vector<uint64_t>> launch_; // the blocks of the last launch by file
+    LaunchOrder::Saved launch_;               // of the game being played
+    std::map<std::string, uint64_t> matched_; // its files that have been found, by their content
+    // What the files have in them. The recorder asks for it from its own thread.
+    std::mutex content_mutex_;
+    std::map<uint64_t, std::string> content_;
+    // The same by version, of files without a hash that were played. Kept in `launches_`, so that
+    // their next launch doesn't have to read them first.
+    std::map<std::string, std::string> known_;
     LaunchRecorder recorder_;
     inline static std::mutex handle_id_mutex_;
     inline static uint64_t next_ = 1;
@@ -54,36 +64,93 @@ class VirtualLibrary {
         handles_.emplace(h, std::move(handle));
         ++active_[id];
         downloader_.opened(files_.at(id));
+        play_locked();
         if (id == played_)
-            play_locked();
-        mark_played_locked();
+            download_locked(id);
         return h;
     }
-
-    void mark_played_locked() {
+    std::string content(uint64_t id) {
+        std::lock_guard<std::mutex> lock(content_mutex_);
+        auto i = content_.find(id);
+        return i == content_.end() ? std::string() : i->second;
+    }
+    std::filesystem::path known_path() const {
+        return launches_ / "content.json";
+    }
+    void load_known() {
+        try {
+            std::ifstream in(known_path(), std::ios::binary);
+            if (in)
+                Json::parse(in).get_to(known_);
+        } catch (const std::exception&) {
+            known_.clear(); // damaged: each file is read again
+        }
+    }
+    // Finds out what a file has in it, once its first block has been read.
+    void identify(const Json& file, bool played, const std::atomic_bool* cancel) {
+        const auto id = file.at("file_id").get<uint64_t>();
+        if (launches_.empty() || !content(id).empty())
+            return;
+        std::string name;
+        try {
+            name = DiskCache::content(file, cache_.block_size,
+                                      cache_.fetch_run(file, 0, 0, false, cancel).get());
+        } catch (const std::exception&) {
+            return; // the block is gone again: at the next read
+        }
+        {
+            std::lock_guard<std::mutex> lock(content_mutex_);
+            content_[id] = name;
+            if (played) {
+                known_[cache_.version(file)] = name;
+                try {
+                    atomic_write(known_path(), Json(known_).dump(), false);
+                } catch (const std::exception&) {
+                    // The next launch only takes a little longer.
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        play_locked();
+    }
+    // Once the game being played is open and its content is known, its reads are recorded and
+    // those of its last launch repeated. Other files join as soon as the same is true for them.
+    void play_locked() {
         if (!active_.count(played_))
             return;
         for (auto& h : handles_)
-            if (!std::exchange(h.second.played, true) && launch_.count(h.second.id))
-                cache_.launch(h.second.id, launch_.at(h.second.id));
-    }
-    // The game about to be played has been opened.
-    void play_locked() {
-        if (!launches_.empty() && !recorder_.active()) {
-            const auto version = [this](uint64_t id) {
-                auto f = files_.find(id);
-                return f == files_.end() ? std::string() : cache_.version(f->second);
-            };
-            const auto path = launches_ / (std::to_string(played_) + ".json");
-            auto order = LaunchOrder::load(path, version);
-            launch_.clear();
-            for (const auto& key : order)
-                launch_[key.first].push_back(key.second);
-            recorder_.begin(path, order, version);
-            if (settings_.value("enabled", true))
-                downloader_.replay(std::move(order));
+            h.second.played = true;
+        std::set<uint64_t> found;
+        if (!recorder_.active()) {
+            const auto name = content(played_);
+            if (launches_.empty() || name.empty())
+                return;
+            const auto path = launches_ / (name + ".json");
+            launch_ = LaunchOrder::load(path);
+            matched_ = {{name, played_}};
+            recorder_.begin(path, launch_, [this](uint64_t id) { return content(id); });
+            found.insert(played_);
         }
-        download_locked(played_);
+        for (const auto& f : active_) {
+            const auto name = content(f.first);
+            if (std::find(launch_.files.begin(), launch_.files.end(), name) != launch_.files.end() &&
+                matched_.emplace(name, f.first).second)
+                found.insert(f.first);
+        }
+        if (!found.empty())
+            launch_files_locked(found);
+    }
+    // These files have been added to those that the last launch is known for.
+    void launch_files_locked(const std::set<uint64_t>& ids) {
+        auto order = LaunchOrder::match(launch_, matched_);
+        std::map<uint64_t, std::vector<uint64_t>> blocks;
+        for (const auto& key : order)
+            if (ids.count(key.first))
+                blocks[key.first].push_back(key.second);
+        for (const auto& f : blocks)
+            cache_.launch(f.first, f.second);
+        if (settings_.value("enabled", true))
+            downloader_.replay(std::move(order));
     }
     void stop_playing_locked() {
         recorder_.end();
@@ -99,7 +166,8 @@ class VirtualLibrary {
   public:
     // What a game reads after this much has little to do with how it starts.
     static constexpr std::uint64_t launch_bytes = 1ULL << 30;
-    // With `launches`, a folder, the order in which each game reads its data is kept there.
+    // With `launches`, a folder, the order in which each game reads its data is kept there, by the
+    // game's content. It also fits the same game on another server.
     VirtualLibrary(Catalog& catalog, BlockCache& cache, ProgressiveDownloader& downloader,
                    Json settings = {}, Catalog::Platforms platforms = std::nullopt,
                    std::filesystem::path launches = {})
@@ -108,12 +176,19 @@ class VirtualLibrary {
           recorder_(static_cast<std::size_t>(launch_bytes / cache.block_size)) {
         if (settings_.is_null())
             settings_ = Json::object();
+        if (!launches_.empty())
+            load_known();
         directories_["/"];
         for (auto& f : catalog.list_files(platforms)) {
             auto id = f.at("file_id").get<uint64_t>();
             auto path = f.at("virtual_path").get<std::string>();
             if (!files_.emplace(id, f).second || !paths_.emplace(path, id).second)
                 throw std::runtime_error("Duplicate catalog entry");
+            auto name = DiskCache::content(f, cache.block_size, nullptr);
+            if (auto known = known_.find(cache.version(f)); name.empty() && known != known_.end())
+                name = known->second;
+            if (!name.empty())
+                content_[id] = std::move(name);
             std::string parent = "/";
             size_t pos = 1;
             while (pos < path.size()) {
@@ -155,6 +230,7 @@ class VirtualLibrary {
     BlockCache::Bytes read_at(uint64_t h, uint64_t offset, size_t size, ReadInfo* info = nullptr) {
         Json file;
         std::shared_ptr<std::atomic_bool> closed;
+        bool played = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto i = handles_.find(h);
@@ -162,6 +238,7 @@ class VirtualLibrary {
                 throw InvalidHandle();
             file = files_.at(i->second.id);
             closed = i->second.closed;
+            played = i->second.played;
         }
         if (info) {
             info->file = file.at("file_id").get<uint64_t>();
@@ -170,6 +247,8 @@ class VirtualLibrary {
         auto data = cache_.read(file, offset, size, info ? &info->source : nullptr, closed.get());
         if (data.empty())
             return data;
+        if (offset < cache_.block_size)
+            identify(file, played, closed.get());
         std::unique_lock<std::mutex> lock(mutex_);
         auto i = handles_.find(h);
         if (i == handles_.end())
@@ -231,9 +310,9 @@ class VirtualLibrary {
         if (played_ != id)
             stop_playing_locked();
         played_ = id;
+        play_locked();
         if (active_.count(id))
-            play_locked();
-        mark_played_locked();
+            download_locked(id);
     }
     // The file of the last prefetch call, or 0.
     uint64_t played() {

@@ -5,55 +5,79 @@
 #include <utility>
 namespace romm {
 using Json = nlohmann::json;
-LaunchOrder::Blocks LaunchOrder::merge(const Blocks& newer, const Blocks& older,
-                                       std::size_t limit) {
-    Blocks out;
-    std::set<Key> seen;
-    for (const auto* blocks : {&newer, &older})
-        for (const auto& key : *blocks)
-            if (out.size() < limit && seen.insert(key).second)
-                out.push_back(key);
+LaunchOrder::Saved LaunchOrder::by_content(const Blocks& blocks, const Name& name) {
+    Saved out;
+    std::map<std::uint64_t, std::optional<std::size_t>> places;
+    for (const auto& key : blocks) {
+        auto i = places.find(key.first);
+        if (i == places.end()) {
+            i = places.emplace(key.first, std::nullopt).first;
+            if (auto content = name(key.first); !content.empty()) {
+                i->second = out.files.size();
+                out.files.push_back(std::move(content));
+            }
+        }
+        if (i->second)
+            out.order.emplace_back(*i->second, key.second);
+    }
     return out;
 }
-LaunchOrder::Blocks LaunchOrder::load(const std::filesystem::path& path, const Version& version) {
+LaunchOrder::Blocks LaunchOrder::match(const Saved& saved,
+                                       const std::map<std::string, std::uint64_t>& here) {
     Blocks out;
+    for (const auto& key : saved.order) {
+        auto i = here.find(saved.files.at(key.first));
+        if (i != here.end())
+            out.emplace_back(i->second, key.second);
+    }
+    return out;
+}
+LaunchOrder::Saved LaunchOrder::merge(const Saved& newer, const Saved& older, std::size_t limit) {
+    Saved out;
+    std::map<std::string, std::uint64_t> places;
+    std::set<Key> seen;
+    for (const auto* saved : {&newer, &older})
+        for (const auto& key : saved->order) {
+            if (out.order.size() >= limit)
+                return out;
+            const auto& name = saved->files.at(key.first);
+            const auto place = places.emplace(name, out.files.size());
+            if (place.second)
+                out.files.push_back(name);
+            const Key block{place.first->second, key.second};
+            if (seen.insert(block).second)
+                out.order.push_back(block);
+        }
+    return out;
+}
+LaunchOrder::Saved LaunchOrder::load(const std::filesystem::path& path) {
     try {
         std::ifstream in(path, std::ios::binary);
         if (!in)
-            return out;
-        const auto saved = Json::parse(in);
-        std::set<std::uint64_t> same;
-        for (const auto& f : saved.at("files").items()) {
-            const auto id = std::stoull(f.key());
-            const auto name = version(id);
-            if (!name.empty() && f.value() == name)
-                same.insert(id);
-        }
-        // Pairs of a file's id and a block.
-        const auto& order = saved.at("order");
+            return {};
+        const auto json = Json::parse(in);
+        Saved out;
+        json.at("files").get_to(out.files);
+        // Pairs of a file's place in the list and a block.
+        const auto& order = json.at("order");
         for (std::size_t i = 0; i < order.size(); i += 2) {
-            if (!order.at(i).is_number_unsigned() || !order.at(i + 1).is_number_unsigned())
+            if (!order.at(i).is_number_unsigned() || !order.at(i + 1).is_number_unsigned() ||
+                order[i] >= out.files.size())
                 return {};
-            const Key key{order[i].get<std::uint64_t>(), order[i + 1].get<std::uint64_t>()};
-            if (same.count(key.first))
-                out.push_back(key);
+            out.order.emplace_back(order[i].get<std::uint64_t>(), order[i + 1].get<std::uint64_t>());
         }
         return out;
     } catch (const std::exception&) {
         return {}; // damaged: the game starts like the first time
     }
 }
-void LaunchOrder::save(const std::filesystem::path& path, const Blocks& blocks,
-                       const Version& version) {
-    Json files = Json::object(), order = Json::array();
-    for (const auto& key : blocks) {
-        auto& name = files[std::to_string(key.first)];
-        if (name.is_null())
-            name = version(key.first);
+void LaunchOrder::save(const std::filesystem::path& path, const Saved& saved) {
+    Json order = Json::array();
+    for (const auto& key : saved.order) {
         order.push_back(key.first);
         order.push_back(key.second);
     }
-    atomic_write(path, Json{{"files", files}, {"order", order}}.dump(), false);
+    atomic_write(path, Json{{"files", saved.files}, {"order", order}}.dump(), false);
 }
 LaunchRecorder::~LaunchRecorder() {
     end();
@@ -65,12 +89,12 @@ LaunchRecorder::~LaunchRecorder() {
     if (thread_.joinable())
         thread_.join();
 }
-void LaunchRecorder::begin(std::filesystem::path path, LaunchOrder::Blocks older,
-                           LaunchOrder::Version version) {
+void LaunchRecorder::begin(std::filesystem::path path, LaunchOrder::Saved older,
+                           LaunchOrder::Name name) {
     end();
     std::lock_guard<std::mutex> lock(mutex_);
     session_ = std::make_shared<Session>(
-        Session{std::move(path), std::move(older), {}, std::move(version)});
+        Session{std::move(path), std::move(older), {}, std::move(name)});
     seen_.clear();
     saved_ = 0;
 }
@@ -120,7 +144,8 @@ void LaunchRecorder::run() {
         lock.unlock();
         for (const auto& s : due) {
             try {
-                LaunchOrder::save(s.path, LaunchOrder::merge(s.blocks, s.older, limit_), s.version);
+                LaunchOrder::save(s.path, LaunchOrder::merge(LaunchOrder::by_content(s.blocks, s.name),
+                                                             s.older, limit_));
             } catch (const std::exception&) {
                 // The next launch is only slower without it.
             }
@@ -132,10 +157,21 @@ void LaunchRecorder::run() {
 }
 void LaunchReplay::start(LaunchOrder::Blocks list) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto last = std::exchange(list_, {});
+    const auto index = std::exchange(index_, {});
+    const auto outside = std::exchange(outside_, {});
     drop_locked();
-    for (const auto& key : list)
-        if (index_.emplace(key, list_.size()).second)
-            list_.push_back({key});
+    for (const auto& key : list) {
+        if (!index_.emplace(key, list_.size()).second)
+            continue;
+        auto i = index.find(key);
+        auto entry = i == index.end() ? Entry{key, false, outside.count(key) != 0} : last[i->second];
+        reads_ += entry.read;
+        list_.push_back(entry);
+    }
+    for (const auto& key : outside)
+        if (!index_.count(key))
+            outside_.insert(key);
 }
 void LaunchReplay::drop_locked() {
     list_.clear();

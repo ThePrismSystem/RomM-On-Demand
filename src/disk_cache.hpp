@@ -79,6 +79,10 @@ class DiskCache {
     void launch(std::uint64_t id, const std::vector<std::uint64_t>& blocks);
     // Names the version of a file, as the catalog describes it.
     static std::string version(const Json& file, const std::string& server, std::size_t block_size);
+    // Names what a file has in it, the same for every server: by its size and its hash, or without
+    // a hash by its first block. Empty when both are missing. Can be part of a file's name.
+    static std::string content(const Json& file, std::size_t block_size,
+                               const std::vector<unsigned char>* first_block);
     void remove(std::uint64_t id);
     // Deletes everything stored. Returns whether the drive allowed it.
     bool clear();

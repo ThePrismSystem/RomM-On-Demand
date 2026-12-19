@@ -1,5 +1,6 @@
 #include "disk_cache.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -52,6 +53,20 @@ std::string DiskCache::version(const Json& file, const std::string& server, std:
            std::to_string(block) + "-t" +
            hex64(fnv1a(server + separator + text("full_path") + separator + text("md5_hash") +
                        separator + modified));
+}
+std::string DiskCache::content(const Json& file, std::size_t block,
+                               const std::vector<unsigned char>* first) {
+    auto i = file.find("md5_hash");
+    auto hash = i != file.end() && i->is_string() ? i->get<std::string>() : std::string();
+    std::transform(hash.begin(), hash.end(), hash.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (hash.size() != 32 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        if (!first)
+            return {};
+        hash = "first" + hex64(checksum({}, first->data(), first->size()));
+    }
+    return hash + "-s" + std::to_string(file.at("size_bytes").get<std::uint64_t>()) + "-b" +
+           std::to_string(block);
 }
 namespace {
 // Splits a directory name back into file id, size and block size.
