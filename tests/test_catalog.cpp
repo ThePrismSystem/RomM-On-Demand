@@ -1,6 +1,7 @@
 #include "catalog.hpp"
 #include "content_id.hpp"
 #include "catalog_sync.hpp"
+#include "disk_cache.hpp"
 #include "virtual_library.hpp"
 
 #include <gtest/gtest.h>
@@ -511,12 +512,14 @@ TEST_F(CatalogTest, VirtualLibraryReadsByFileIdentifier) {
 }
 namespace {
 // A server for file 101 (1024 bytes) that counts requests.
+// Serves the files 101 and 104.
 romm::RomMApi counting_api(std::atomic<unsigned>& requests) {
     return romm::RomMApi("https://example.invalid", "test", "test",
-                         [&requests](const std::string&,
+                         [&requests](const std::string& url,
                                      const std::map<std::string, std::string>& headers,
                                      const romm::HttpOptions&) {
                              ++requests;
+                             const auto size = url.find("/104/") == std::string::npos ? 1024 : 250;
                              auto range = headers.at("Range").substr(6);
                              auto dash = range.find('-');
                              auto start = std::stoull(range.substr(0, dash)),
@@ -524,7 +527,7 @@ romm::RomMApi counting_api(std::atomic<unsigned>& requests) {
                              romm::HttpResponse r;
                              r.status = 206;
                              r.headers["etag"] = "\"test\"";
-                             r.headers["content-range"] = "bytes " + range + "/1024";
+                             r.headers["content-range"] = "bytes " + range + "/" + std::to_string(size);
                              r.body.assign(end - start + 1, 0);
                              return r;
                          });
@@ -580,6 +583,37 @@ TEST_F(CatalogTest, VirtualLibraryLeavesOtherGamesToTheReadThresholds) {
     EXPECT_TRUE(downloader.idle());
     EXPECT_EQ(requests.load(), 0u);
     library.close_file(h);
+}
+TEST_F(CatalogTest, VirtualLibraryStoresWhatThePlayedGameReadsLongest) {
+    populate();
+    romm::Catalog catalog(database);
+    std::atomic<unsigned> requests{0};
+    auto api = counting_api(requests);
+    romm::RequestScheduler scheduler;
+    romm::DiskCache disk(directory, 16, 4);
+    romm::BlockCache cache(api, scheduler, 4, 4096, 1, 0, {}, &disk);
+    romm::ProgressiveDownloader downloader(cache);
+    romm::VirtualLibrary library(catalog, cache, downloader, {{"enabled", false}});
+    // Like an app that looks for a game's title.
+    auto listing = library.open_file(104);
+    library.read_at(listing, 0, 8);
+    library.close_file(listing);
+    // An emulator may open a game's update before the game.
+    library.prefetch(101);
+    auto update = library.open_file(104);
+    auto game = library.open_file(101);
+    library.read_at(game, 0, 1);
+    library.read_at(update, 100, 4);
+    disk.flush();
+    for (std::uint64_t b = 50; b < 54; ++b)
+        cache.fetch({{"file_id", 101}, {"filename", "x"}, {"size_bytes", 1024}}, b, true);
+    disk.flush();
+    EXPECT_TRUE(disk.contains(101, 0));
+    EXPECT_TRUE(disk.contains(104, 25));
+    EXPECT_FALSE(disk.contains(104, 0));
+    EXPECT_FALSE(disk.contains(104, 1));
+    library.close_file(game);
+    library.close_file(update);
 }
 TEST_F(CatalogTest, VirtualLibraryEmptyFilter) {
     populate();

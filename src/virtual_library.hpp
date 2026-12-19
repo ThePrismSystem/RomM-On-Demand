@@ -14,6 +14,10 @@ class VirtualLibrary {
         uint64_t reads = 0;
         std::set<uint64_t> blocks;
         std::shared_ptr<std::atomic_bool> closed = std::make_shared<std::atomic_bool>(false);
+        // Of the game being played: its file, or one open at the same time, such as an update.
+        // An app also opens files to list them.
+        bool played = false;
+        std::set<uint64_t> used; // the blocks it read, if it is
     };
     BlockCache& cache_;
     ProgressiveDownloader& downloader_;
@@ -46,11 +50,17 @@ class VirtualLibrary {
         handle.id = id;
         handles_.emplace(h, std::move(handle));
         ++active_[id];
+        mark_played_locked();
         if (id == played_)
             download_locked(id);
         return h;
     }
 
+    void mark_played_locked() {
+        if (active_.count(played_))
+            for (auto& h : handles_)
+                h.second.played = true;
+    }
     void download_locked(uint64_t id) {
         if (progressive_.count(id) || !settings_.value("enabled", true))
             return;
@@ -126,7 +136,7 @@ class VirtualLibrary {
         auto data = cache_.read(file, offset, size, info ? &info->source : nullptr, closed.get());
         if (data.empty())
             return data;
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         auto i = handles_.find(h);
         if (i == handles_.end())
             return data;
@@ -146,8 +156,15 @@ class VirtualLibrary {
             downloader_.start(file, last);
             progressive_.insert(entry.id);
         }
+        std::vector<uint64_t> used;
+        if (entry.played)
+            for (auto b = offset / cache_.block_size; b <= last; ++b)
+                if (entry.used.insert(b).second)
+                    used.push_back(b);
         if (progressive_.count(entry.id))
             downloader_.notify_read(file, offset, data.size());
+        lock.unlock();
+        cache_.used(file, used);
         return data;
     }
     void close_file(uint64_t h) {
@@ -173,6 +190,7 @@ class VirtualLibrary {
         if (!files_.count(id))
             throw std::out_of_range("File not found");
         played_ = id;
+        mark_played_locked();
         if (active_.count(id))
             download_locked(id);
     }

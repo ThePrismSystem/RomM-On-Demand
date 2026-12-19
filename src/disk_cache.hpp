@@ -1,7 +1,9 @@
 #pragma once
 #include "romm_api.hpp"
 #include "trace.hpp"
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -22,7 +24,10 @@ namespace romm {
 // Its name comes from what the catalog says about the file (server, id, path, size, hash and
 // modification time) and the block size, so a file that changes never meets its old blocks. The
 // server's ETag is kept in it too; every block ends with a checksum that also covers the ETag.
-// The block read longest ago is deleted first when the cache is full.
+//
+// When the cache is full, the blocks no game has read are deleted first, and of those the one that
+// was used longest ago. How much each block is worth (Rank) is kept in the file `ranks`, one byte
+// per block of the file, stored or not.
 //
 // One thread writes, deletes and, first of all, indexes what is stored. Nothing waits for the
 // index: until it is ready, stored blocks are looked up on the drive, `file_bytes` and
@@ -36,6 +41,13 @@ class DiskCache {
         Bytes data;
         std::string tag; // the ETag it was downloaded with
     };
+    // What is deleted last comes last.
+    enum class Rank : std::uint8_t {
+        unread, // downloaded ahead
+        read,   // by the game
+        launch  // read while the game started
+    };
+    static constexpr std::size_t ranks = 3;
     static constexpr const char* folder = "romm-cache-v1";
     static constexpr std::size_t checksum_bytes = 8;
     static constexpr std::uint64_t reserve_default = 1ULL << 30;
@@ -56,9 +68,12 @@ class DiskCache {
     bool contains(std::uint64_t id, std::uint64_t block);
     std::optional<Block> read(std::uint64_t id, std::uint64_t block);
     // Queues a block downloaded with the ETag `tag`; blocks stored with another tag are deleted.
-    // With `wait` false the block is dropped when the queue is full.
+    // With `wait` false nothing waits for a full queue: a block the game has read replaces unread
+    // ones there, and any other is dropped.
     void write(std::uint64_t id, std::uint64_t block, Bytes data, const std::string& tag,
                bool wait);
+    // Raises a block's rank. Returns whether the block is neither stored nor about to be.
+    bool use(std::uint64_t id, std::uint64_t block, Rank rank = Rank::read);
     void remove(std::uint64_t id);
     // Deletes everything stored. Returns whether the drive allowed it.
     bool clear();
@@ -74,17 +89,24 @@ class DiskCache {
     using Key = std::pair<std::uint64_t, std::uint64_t>;
     struct Entry {
         std::uint64_t size;
+        Rank rank;
         std::list<Key>::iterator lru;
     };
+    using Ranks = std::vector<unsigned char>;
     struct File {
         std::string dir;
         std::uint64_t size;
         std::optional<std::string> tag; // of the stored blocks, once there are any
+        Ranks ranks;                    // empty while all are unread
+        bool changed = false;           // `ranks`, since they were saved
     };
     struct Job {
         std::uint64_t id, block;
         Bytes data;
     };
+    using Clock = std::chrono::steady_clock;
+    // An app can be ended at any time, so ranks are saved while a game runs.
+    static constexpr std::chrono::seconds save_interval{5};
     const std::filesystem::path root_;
     const std::size_t block_size_;
     FreeSpace free_space_;
@@ -97,7 +119,7 @@ class DiskCache {
     std::map<std::uint64_t, File> attached_;
     // What is stored, for eviction and totals.
     std::map<Key, Entry> entries_;
-    std::list<Key> lru_;
+    std::array<std::list<Key>, ranks> lru_; // by rank
     std::map<std::uint64_t, std::string> stored_; // the directory each file's entries are in
     std::uint64_t total_ = 0, free_ = 0;
     bool indexed_ = false, failing_ = false;
@@ -105,19 +127,28 @@ class DiskCache {
     std::set<std::uint64_t> forgotten_; // files removed before the index was ready
     std::deque<Job> queue_;
     std::size_t pending_ = 0;
-    std::optional<std::uint64_t> storing_; // the file being written, unless it was removed since
+    std::optional<Key> storing_; // the block being written, unless its file was removed since
+    std::optional<Clock::time_point> unsaved_; // since when there are ranks to save
+    unsigned flushing_ = 0;
     std::deque<std::filesystem::path> trash_; // deleted one file at a time, between writes
     std::uint64_t trashed_ = 0;
     std::thread writer_;
     std::filesystem::path block_path(const std::string& dir, std::uint64_t block) const;
     std::uint64_t expected_size(std::uint64_t file_size, std::uint64_t block) const;
+    std::uint64_t capacity_locked() const;
+    // Reads the ranks saved for a file of `size` bytes.
+    Ranks load_ranks(const std::string& dir, std::uint64_t size) const;
+    void save_ranks();
+    static Rank rank_of(const Ranks& ranks, std::uint64_t block);
     void run();
     void index();
     void store(const Job& job);
-    void add_locked(Key key, std::uint64_t size);
+    void add_locked(Key key, std::uint64_t size, Rank rank);
     void drop_locked(Key key);
-    // Takes at least `bytes` of the blocks read longest ago out of the index; returns their files.
-    std::vector<std::filesystem::path> evict_locked(std::uint64_t bytes);
+    // Takes at least `bytes` of the blocks for which `may_go` is true out of the index, the least
+    // needed first, and returns their files. Takes none when there aren't enough.
+    template <class F>
+    std::optional<std::vector<std::filesystem::path>> evict_locked(std::uint64_t bytes, F may_go);
     // Forgets a file's blocks, stored and queued, and puts their directory in the trash.
     void forget_locked(std::uint64_t id);
     // Renames an entry of the folder, which is quick, for the writer thread to delete. Returns

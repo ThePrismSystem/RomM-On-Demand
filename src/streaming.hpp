@@ -85,6 +85,9 @@ class BlockCache {
     std::uint64_t run_blocks() const;
     // How many blocks to read ahead: a part of what the cache may hold now, up to `maximum`.
     std::uint64_t ahead_blocks(std::size_t maximum, double fraction);
+    // Tells that the game read these blocks: storage keeps them longest, and stores those it lacks
+    // from RAM.
+    void used(const Json& file, const std::vector<std::uint64_t>& blocks);
     // The larger of the RAM cache and a usable storage cache.
     std::uint64_t capacity();
     // Lets the storage cache keep a file's blocks. Call it before reading the file.

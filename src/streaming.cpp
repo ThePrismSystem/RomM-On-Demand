@@ -612,6 +612,27 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
     valid(f.at("file_id").get<std::uint64_t>());
     return out;
 }
+void BlockCache::used(const Json& f, const std::vector<std::uint64_t>& blocks) {
+    if (!disk_)
+        return;
+    const auto id = f.at("file_id").get<std::uint64_t>();
+    for (auto b : blocks) {
+        if (!disk_->use(id, b))
+            continue;
+        Block data;
+        std::string tag;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto i = blocks_.find({id, b});
+            auto e = etags_.find(id);
+            if (i == blocks_.end() || e == etags_.end())
+                continue;
+            data = i->second.first;
+            tag = e->second;
+        }
+        disk_->write(id, b, *data, tag, false);
+    }
+}
 bool BlockCache::contains(Key k) {
     std::lock_guard<std::mutex> lock(mutex_);
     return blocks_.count(k) != 0 || (disk_ && disk_->contains(k.first, k.second));
