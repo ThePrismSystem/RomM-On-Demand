@@ -144,6 +144,47 @@ void BlockCache::insert_locked(Key key, Block data) {
     }
     bytes_ += n;
 }
+// While the game waits for a block that is on its way. Needs mutex_, also for its end.
+struct BlockCache::GameWait {
+    GameWait(BlockCache& cache, const Key* key) : cache_(cache), counted_(key != nullptr) {
+        if (counted_) {
+            at_ = cache_.game_waits_.insert(*key);
+            cache_.cv_.notify_all(); // the request with this block may be making way
+        }
+    }
+    ~GameWait() {
+        if (counted_) {
+            cache_.game_waits_.erase(at_);
+            cache_.cv_.notify_all();
+        }
+    }
+    GameWait(const GameWait&) = delete;
+    GameWait& operator=(const GameWait&) = delete;
+
+  private:
+    BlockCache& cache_;
+    const bool counted_;
+    std::multiset<Key>::iterator at_;
+};
+// While the data of a request of the game arrives.
+struct BlockCache::GameTransfer {
+    explicit GameTransfer(BlockCache& cache) : cache_(cache) {
+        count(1);
+    }
+    ~GameTransfer() {
+        count(-1);
+    }
+    GameTransfer(const GameTransfer&) = delete;
+    GameTransfer& operator=(const GameTransfer&) = delete;
+
+  private:
+    void count(int change) {
+        std::lock_guard<std::mutex> lock(cache_.mutex_);
+        cache_.game_transfers_ += change;
+        cache_.cv_.notify_all();
+    }
+    BlockCache& cache_;
+};
 BlockCache::Block BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uint64_t last, bool bg,
                                         const std::atomic_bool* c, std::uint8_t* source) {
     last = std::max(b, std::min(last, b + run_blocks() - 1));
@@ -178,6 +219,26 @@ std::optional<BlockCache::DiskBlock> BlockCache::from_storage(Key key, bool bg) 
     if (!stored)
         return std::nullopt;
     return DiskBlock{std::make_shared<const Bytes>(std::move(stored->data)), std::move(stored->tag)};
+}
+// A request that isn't read from fills its receive buffer, and then the server stops sending. That
+// leaves the connection to the request the game waits for. Until that request's data arrives, the
+// download goes on: the connection would be idle otherwise.
+void BlockCache::make_way(std::uint64_t id, std::uint64_t next, std::uint64_t last,
+                          const std::atomic_bool* c, std::chrono::steady_clock::duration& held) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto in_the_way = [&] {
+        if (game_waits_.empty())
+            return game_transfers_ != 0;
+        auto i = game_waits_.lower_bound({id, next});
+        return i == game_waits_.end() || *i > Key{id, last};
+    };
+    while (held < max_hold && in_the_way()) {
+        scheduler_.check(c);
+        const auto from = std::chrono::steady_clock::now();
+        cv_.wait_for(lock, std::min<std::chrono::steady_clock::duration>(max_hold - held,
+                                                                        std::chrono::milliseconds(100)));
+        held += std::chrono::steady_clock::now() - from;
+    }
 }
 BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t limit, bool bg,
                                    const std::atomic_bool* c, std::uint8_t& source) {
@@ -215,10 +276,11 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             if (pending_.count(key)) {
                 ++waits_;
                 waited = true;
-            }
-            while (pending_.count(key)) {
-                scheduler_.check(c);
-                cv_.wait_for(lock, std::chrono::milliseconds(100));
+                GameWait wait(*this, bg ? nullptr : &key);
+                while (pending_.count(key)) {
+                    scheduler_.check(c);
+                    cv_.wait_for(lock, std::chrono::milliseconds(100));
+                }
             }
             valid(id);
             if (blocks_.count(key)) {
@@ -265,6 +327,7 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
         }
         reading.done();
         const auto queued = Trace::Clock::now();
+        std::optional<GameTransfer> arriving;
         RequestScheduler::Slot slot(scheduler_, bg, c);
         std::map<std::string, std::string> headers;
         {
@@ -290,6 +353,7 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
         source |= Trace::network;
         const auto started = std::chrono::steady_clock::now();
         auto first = started; // when data began to arrive
+        std::chrono::steady_clock::duration held{};
         auto record = [&](bool ok) {
             auto* t = trace();
             if (!t)
@@ -301,13 +365,15 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             r.size = static_cast<std::uint32_t>(count);
             r.queued = Trace::microseconds(started - queued);
             r.first = Trace::microseconds((first == started ? ended : first) - started);
+            r.held = static_cast<std::uint16_t>(std::min<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(held).count(), UINT16_MAX));
             r.detail = (bg ? Trace::background : 0) | (ok ? 0 : Trace::failed);
             t->add(r, id, started, ended);
         };
         // Both need mutex_.
         auto finished = [&] {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - started)
+                                     std::chrono::steady_clock::now() - started - held)
                                      .count();
             priority_[bg].time_ms += elapsed;
             files_[id].time_ms += elapsed;
@@ -361,9 +427,14 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             options.maximum_response_bytes = static_cast<std::size_t>(count) + 1;
             options.cancelled = [this, c] { return scheduler_.cancelled(c); };
             options.received = [&](const HttpResponse& r) {
-                if (first == started)
+                if (first == started) {
                     first = Trace::Clock::now();
+                    if (!bg)
+                        arriving.emplace(*this);
+                }
                 publish(r);
+                if (bg && next <= last)
+                    make_way(id, next, last, c, held);
             };
             HttpResponse r;
             try {

@@ -47,7 +47,7 @@ class Trace {
         std::uint16_t thread = 0;
         Kind kind = Kind::read;
         std::uint8_t detail = 0;
-        std::uint16_t reserved = 0;
+        std::uint16_t held = 0; // background request: milliseconds it made way for the game
     };
     static constexpr std::uint32_t version = 1;
     static constexpr std::uint64_t default_limit = 256ULL << 20;

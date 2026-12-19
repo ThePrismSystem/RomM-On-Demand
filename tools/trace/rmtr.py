@@ -12,7 +12,7 @@ _HEADER = struct.Struct("<4sII")
 _RECORD = struct.Struct("<QQIIIIHHBBH")
 
 # Times are in seconds since the recording began.
-Record = namedtuple("Record", "start offset duration first queued size file thread kind detail")
+Record = namedtuple("Record", "start offset duration first queued size file thread kind detail held", defaults=[0.0])
 
 
 class Trace:
@@ -53,8 +53,8 @@ def load(path):
     return Trace(
         json.loads(data[_HEADER.size:begin]),
         [
-            Record(start / 1e9, offset, duration / 1e6, first / 1e6, queued / 1e6, size, file, thread, kind, detail)
-            for start, offset, duration, first, queued, size, file, thread, kind, detail, _ in _RECORD.iter_unpack(data[begin:end])
+            Record(start / 1e9, offset, duration / 1e6, first / 1e6, queued / 1e6, size, file, thread, kind, detail, held / 1e3)
+            for start, offset, duration, first, queued, size, file, thread, kind, detail, held in _RECORD.iter_unpack(data[begin:end])
         ],
     )
 
@@ -66,8 +66,8 @@ def save(path, header, records):
         f.write(_HEADER.pack(b"RMTR", 1, len(text)) + text)
         for r in records:
             f.write(_RECORD.pack(round(r.start * 1e9), r.offset, round(r.duration * 1e6), round(r.first * 1e6),
-                                 round(r.queued * 1e6), r.size, r.file, r.thread, r.kind, r.detail, 0))
+                                 round(r.queued * 1e6), r.size, r.file, r.thread, r.kind, r.detail, round(r.held * 1e3)))
 
 
-def record(kind, start, duration=0.0, offset=0, size=0, file=0, thread=0, detail=0, first=0.0, queued=0.0):
-    return Record(start, offset, duration, first, queued, size, file, thread, kind, detail)
+def record(kind, start, duration=0.0, offset=0, size=0, file=0, thread=0, detail=0, first=0.0, queued=0.0, held=0.0):
+    return Record(start, offset, duration, first, queued, size, file, thread, kind, detail, held)
