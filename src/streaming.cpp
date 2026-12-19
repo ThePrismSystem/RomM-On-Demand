@@ -342,29 +342,29 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 source |= waited ? Trace::waited : Trace::ram;
                 return hit();
             }
-            storage_reads_ += !bg;
+            storage_reads_ += disk_ && !bg;
         }
         struct StorageRead {
             BlockCache& cache;
             bool counted;
             ~StorageRead() {
-                done();
-            }
-            void done() {
-                if (!std::exchange(counted, false))
-                    return;
                 std::lock_guard<std::mutex> lock(cache.mutex_);
-                if (!--cache.storage_reads_)
+                done_locked();
+            }
+            void done_locked() {
+                if (std::exchange(counted, false) && !--cache.storage_reads_)
                     cache.cv_.notify_all();
             }
-        } reading{*this, !bg};
+        };
         if (disk_) {
+            StorageRead reading{*this, !bg};
             auto stored = from_storage(key, bg);
-            reading.done();
+            std::lock_guard<std::mutex> lock(mutex_);
+            // Holds the lock until the block is in RAM, or load_stored() would load it once more.
+            reading.done_locked();
             if (stored) {
                 source |= Trace::storage;
                 auto& data = stored->data;
-                std::lock_guard<std::mutex> lock(mutex_);
                 valid(id);
                 if (blocks_.count(key))
                     return hit();
@@ -380,7 +380,6 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
                 }
             }
         }
-        reading.done();
         const auto queued = Trace::Clock::now();
         std::optional<GameTransfer> arriving;
         RequestScheduler::Slot slot(scheduler_, bg, c);
