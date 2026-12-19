@@ -7,13 +7,16 @@ import kotlinx.serialization.json.Json
 import io.github.theprismsystem.romm.RemotePlatform
 import io.github.theprismsystem.romm.RomMCoverPaths
 import io.github.theprismsystem.romm.RomMCredentials
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Base64
 import java.util.UUID
 
-/** The parts of RomM's REST API that save sync uses, authenticated with HTTP Basic. */
+/** The parts of RomM's REST API that the kit uses itself, authenticated with HTTP Basic. */
 class RomMApiClient(private val credentials: RomMCredentials) {
     private val base = credentials.server.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true }
@@ -61,6 +64,26 @@ class RomMApiClient(private val credentials: RomMCredentials) {
     fun uploadState(romId: Long, fileName: String, content: ByteArray): RemoteAsset =
         upload("/api/states?rom_id=$romId&emulator=${RemoteSelection.emulator}", "stateFile", fileName, content)
 
+    /** A file's content from [offset] on. Closing it ends the download. */
+    fun openFile(fileId: Long, fileName: String, offset: Long): InputStream {
+        val path = "/api/roms/$fileId/files/content/" + URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+        val connection = connect("GET", path)
+        try {
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("Range", "bytes=$offset-")
+            check(connection, "GET", path)
+            if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL && offset > 0) {
+                throw IOException("The server can't continue a download")
+            }
+            return object : FilterInputStream(connection.inputStream) {
+                override fun close() = connection.disconnect()
+            }
+        } catch (e: IOException) {
+            connection.disconnect()
+            throw e
+        }
+    }
+
     private fun upload(path: String, field: String, fileName: String, content: ByteArray): RemoteAsset {
         val boundary = "romm-" + UUID.randomUUID()
         val safeName = fileName.replace("\"", "'").replace("\r", "").replace("\n", "")
@@ -74,29 +97,36 @@ class RomMApiClient(private val credentials: RomMCredentials) {
     }
 
     private fun request(method: String, path: String, body: ByteArray? = null, contentType: String? = null): ByteArray {
-        val connection = URL(base + path).openConnection() as HttpURLConnection
+        val connection = connect(method, path)
         try {
-            connection.requestMethod = method
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("Authorization", authorization)
-            connection.setRequestProperty("Accept", "application/json, */*")
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", contentType)
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.outputStream.use { it.write(body) }
             }
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                val detail = connection.errorStream?.use { String(it.readBytes()) }?.take(MAX_ERROR_CHARS) ?: ""
-                throw RomMHttpException(code, "$method ${path.substringBefore('?')}: HTTP $code $detail")
-            }
+            check(connection, method, path)
             return connection.inputStream.use { it.readBytes() }
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun connect(method: String, path: String): HttpURLConnection =
+        (URL(base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = false
+            setRequestProperty("Authorization", authorization)
+            setRequestProperty("Accept", "application/json, */*")
+        }
+
+    private fun check(connection: HttpURLConnection, method: String, path: String) {
+        val code = connection.responseCode
+        if (code in 200..299) return
+        val detail = connection.errorStream?.use { String(it.readBytes()) }?.take(MAX_ERROR_CHARS) ?: ""
+        throw RomMHttpException(code, "$method ${path.substringBefore('?')}: HTTP $code $detail")
     }
 
     companion object {
