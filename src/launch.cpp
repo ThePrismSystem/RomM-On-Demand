@@ -102,6 +102,13 @@ bool LaunchRecorder::active() {
     std::lock_guard<std::mutex> lock(mutex_);
     return session_ != nullptr;
 }
+void LaunchRecorder::known(LaunchOrder::Saved older) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_)
+        return;
+    session_->older = std::move(older);
+    save_locked();
+}
 bool LaunchRecorder::read(LaunchOrder::Key key) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!session_)

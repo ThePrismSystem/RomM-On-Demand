@@ -483,3 +483,52 @@ TEST(RomMApi, CancellingARequestStopsItsLogin) {
     EXPECT_THROW(s.api.content_range(5, "game.iso", {}, options), romm::HttpCancelled);
     EXPECT_EQ(s.requests.size(), 1u);
 }
+
+TEST(RomMApi, ReadsTheNotesOfAGame) {
+    std::string path;
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const std::string& url, const auto&, const auto&) {
+                    path = url.substr(std::string("https://example.invalid").size());
+                    return path.find("/7/") == std::string::npos ? response("{}", 404)
+                                                                  : response(R"([{"id":3}])");
+                });
+    EXPECT_EQ(api.get_notes(7, "read-order", [] { return false; }).at(0).at("id"), 3);
+    EXPECT_EQ(path, "/api/roms/7/notes?tags=read-order");
+    EXPECT_TRUE(api.get_notes(8, "read-order", [] { return false; }).empty());
+    EXPECT_THROW(api.get_notes(7, "read-order", [] { return true; }), romm::HttpCancelled);
+}
+TEST(RomMApi, SavesANote) {
+    struct Sent {
+        std::string path, body;
+        bool put, cookie;
+    };
+    std::vector<Sent> sent;
+    long status = 200;
+    RomMApi api("https://example.invalid", "test", "password",
+                [&](const std::string& url, const std::map<std::string, std::string>& headers,
+                    const romm::HttpOptions& options) {
+                    if (url.find("/api/login") != std::string::npos) {
+                        auto r = response("null");
+                        r.headers["set-cookie"] = "romm_session=s1; path=/";
+                        return r;
+                    }
+                    EXPECT_TRUE(options.post);
+                    EXPECT_EQ(headers.at("Content-Type"), "application/json");
+                    sent.push_back({url.substr(std::string("https://example.invalid").size()), options.body,
+                                    options.put, headers.count("Cookie") != 0});
+                    return response("{}", status);
+                });
+    api.log_in();
+    api.save_note(7, std::nullopt, {{"title", "a"}}, [] { return false; });
+    api.save_note(7, 3, {{"title", "b"}}, [] { return false; });
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].path, "/api/roms/7/notes");
+    EXPECT_FALSE(sent[0].put);
+    EXPECT_EQ(sent[0].body, R"({"title":"a"})");
+    // RomM refuses a session's change without a token of its own, and takes the password.
+    EXPECT_FALSE(sent[0].cookie);
+    EXPECT_EQ(sent[1].path, "/api/roms/7/notes/3");
+    EXPECT_TRUE(sent[1].put);
+    status = 403;
+    EXPECT_THROW(api.save_note(7, std::nullopt, {{"title", "a"}}, [] { return false; }), romm::HttpError);
+}

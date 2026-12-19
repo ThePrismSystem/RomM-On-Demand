@@ -235,6 +235,15 @@ TEST_F(SettingsPersistence, WritesTheMemoryReserveOnlyWhenUsed) {
     EXPECT_EQ(store.load()["cache"]["memory_reserve_mib"], 3000);
 }
 
+TEST_F(SettingsPersistence, WritesWhenOrdersAreSharedOnlyWhenChanged) {
+    SettingsStore store(directory / "config.json");
+    store.save({{"cache", {{"max_size_mib", 300}}}});
+    std::ifstream saved(directory / "config.json");
+    EXPECT_FALSE(romm::Settings::parse(saved)["cache"]["progressive"].contains("share_order_after_seconds"));
+    store.save({{"cache", {{"progressive", {{"share_order_after_seconds", 0}}}}}});
+    EXPECT_EQ(store.load()["cache"]["progressive"]["share_order_after_seconds"], 0);
+}
+
 TEST(SettingsValidation, LeavesMemoryAloneByDefault) {
     EXPECT_EQ(default_settings()["cache"]["memory_reserve_mib"], 0);
     EXPECT_THROW(normalize_settings({{"cache", {{"memory_reserve_mib", -1}}}}),

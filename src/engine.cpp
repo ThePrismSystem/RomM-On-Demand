@@ -241,7 +241,7 @@ Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalo
         a.at("maximum_blocks").get<size_t>(), a.at("maximum_cache_fraction").get<double>());
     ROMM_CONNECT_STAGE("Construct virtual library");
     out.library = std::make_unique<VirtualLibrary>(catalog, *out.cache, *out.downloader,
-                                                   s.at("progressive"), visible, root / "launch");
+                                                   s.at("progressive"), visible, root / "launch", &api);
     return out;
 }
 // Publishes the streaming parts; the library last, as it marks the engine connected.
@@ -623,7 +623,8 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             Catalog staged(e->staged_path / "catalog.db");
             candidate = std::make_unique<VirtualLibrary>(staged, *e->cache, *e->downloader,
                                                          e->settings["cache"]["progressive"],
-                                                         e->staged_platforms, e->root / "launch");
+                                                         e->staged_platforms, e->root / "launch",
+                                                         e->api.get());
         }
         bool same = candidate->list_files() == e->library->list_files();
         if (!same && (!e->library->idle() || !e->downloader->idle()))

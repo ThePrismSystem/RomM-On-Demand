@@ -126,6 +126,17 @@ TEST_F(LaunchTest, SavesWhileTheGameRuns) {
     ASSERT_EQ(saved.size(), LaunchRecorder::save_every + 1);
     EXPECT_EQ(saved.back(), (LaunchOrder::Key{7, 500}));
 }
+TEST_F(LaunchTest, SavesAnOrderThatBecomesKnownLater) {
+    LaunchRecorder r(10);
+    r.known(LaunchOrder::by_content({{7, 9}}, name)); // no game runs
+    r.flush();
+    EXPECT_TRUE(load().empty());
+    r.begin(path, {}, name);
+    r.read({7, 1});
+    r.known(LaunchOrder::by_content({{8, 3}, {7, 1}}, name));
+    r.flush();
+    EXPECT_EQ(load(), (Order{{7, 1}, {8, 3}}));
+}
 TEST_F(LaunchTest, SavesWhenTheEngineStops) {
     {
         LaunchRecorder recorder(1000);
