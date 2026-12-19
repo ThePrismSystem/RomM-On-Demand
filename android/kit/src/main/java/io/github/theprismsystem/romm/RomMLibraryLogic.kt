@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import java.net.URLDecoder
 
 /** Paths of the form `romm://<file id>/<file name>`, which the native RomM glue streams. */
 object RomMPaths {
@@ -82,14 +83,68 @@ data class RomMGameLink(val romId: Long, val fileId: Long, val fileName: String 
  * game ID, revision and disc, or its title ID); games without a key are never matched.
  */
 object RomMGameList {
-    /** Drops RomM entries for which a local game with the same key exists, so the local one is shown. */
-    fun <T, K : Any> hideRemoteDuplicates(games: List<T>, path: (T) -> String, key: (T) -> K?): List<T> {
-        val localKeys = games.filter { !RomMPaths.isRomMPath(path(it)) }.mapNotNull(key).toSet()
-        return games.filter {
-            if (!RomMPaths.isRomMPath(path(it))) return@filter true
-            val k = key(it)
-            k == null || k !in localKeys
-        }
+    /**
+     * Drops the RomM entry of each local game, so the local one is shown. A hack can have the same
+     * key as its original, so of several ROMs only the one with the most similar name goes.
+     */
+    fun <T, K : Any> hideRemoteDuplicates(
+        games: List<T>,
+        romIdOfFile: Map<Long, Long>,
+        path: (T) -> String,
+        key: (T) -> K?,
+    ): List<T> {
+        val (remote, local) = games.partition { RomMPaths.isRomMPath(path(it)) }
+        val remoteByKey = remote.groupBy(key)
+        fun romOf(game: T) = RomMPaths.fileId(path(game))?.let { romIdOfFile[it] }
+        val hidden = local.flatMap { game ->
+            val sharing = key(game)?.let { remoteByKey[it] }.orEmpty()
+            val match = mostSimilar(path(game), sharing, path)
+            sharing.filter { it == match || (match != null && romOf(it) != null && romOf(it) == romOf(match)) }.map(path)
+        }.toSet()
+        return games.filter { path(it) !in hidden }
+    }
+
+    /** Of [remote] games, the one whose file name shares the most words with the one at [localPath]. */
+    fun <T> mostSimilar(localPath: String, remote: List<T>, path: (T) -> String): T? {
+        val wanted = words(localPath)
+        return remote.maxWithOrNull(
+            compareBy<T> { game ->
+                val words = words(path(game))
+                wanted.intersect(words).size.toDouble() / wanted.union(words).size
+            }.thenByDescending { RomMPaths.fileId(path(it)) ?: Long.MAX_VALUE }
+        )
+    }
+
+    private val WORD = Regex("[\\p{L}\\p{N}]+")
+
+    /** The words of a path's file name; a content:// address has the name percent-encoded. */
+    private fun words(path: String): Set<String> {
+        val readable =
+            if (path.startsWith("content://")) runCatching { URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path)
+            else path
+        return WORD.findAll(readable.substringAfterLast('/').substringBeforeLast('.').lowercase()).map { it.value }.toSet()
+    }
+
+    /**
+     * The RomM games that local games belong to, by the local path. Only for local games whose key
+     * several ROMs share; for the others [linksByKey] is enough.
+     */
+
+    fun <T, K : Any> linksOfLocalGames(
+        games: List<T>,
+        romIdOfFile: Map<Long, Long>,
+        path: (T) -> String,
+        key: (T) -> K?,
+    ): Map<String, RomMGameLink> {
+        fun romOf(game: T) = RomMPaths.fileId(path(game))?.let { romIdOfFile[it] }
+        val (remote, local) = games.partition { RomMPaths.isRomMPath(path(it)) }
+        val remoteByKey = remote.filter { romOf(it) != null }.groupBy(key)
+        return local.mapNotNull { game ->
+            val sharing = key(game)?.let { remoteByKey[it] }.orEmpty()
+            if (sharing.distinctBy(::romOf).size < 2) return@mapNotNull null
+            val match = mostSimilar(path(game), sharing, path) ?: return@mapNotNull null
+            path(game) to RomMGameLink(romOf(match)!!, RomMPaths.fileId(path(match))!!, path(match).substringAfterLast('/'))
+        }.toMap()
     }
 
     /**

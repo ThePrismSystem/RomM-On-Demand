@@ -156,22 +156,26 @@ object RomMManager {
         return links[key]
     }
 
+    /** The link of the game at [path]: its own, if several ROMs share its key, else its key's. */
+    fun linkFor(path: String, key: String?): RomMGameLink? = linkForKey(path) ?: key?.let(::linkForKey)
+
     /** The links of the other versions of a game under the same RomM ROM, by their keys. */
     fun otherVersions(romId: Long, key: String): Map<String, RomMGameLink> {
         ensureLibraryLoaded()
-        return links.filter { (other, link) -> link.romId == romId && other != key }
+        return links.filter { (other, link) -> link.romId == romId && other != key && '/' !in other }
     }
 
     /** The RomM ROM id for a game: its own file's ROM, else the ROM its key is linked to. */
     fun romIdFor(path: String, key: String?): Long? =
-        fileForPath(path)?.romId ?: key?.let { linkForKey(it)?.romId }
+        fileForPath(path)?.romId ?: linkFor(path, key)?.romId
 
     /** RomM ROM id for each catalog file id, for building links. */
     fun romIdsByFileId(): Map<Long, Long> = files.associate { it.fileId to it.romId }
 
     /**
      * Called with what the host's game list holds after a scan: the `romm://` paths it has read, and
-     * the game links worked out from it.
+     * the game links worked out from it, by the games' keys, and by path for local games that need
+     * their own ([RomMGameList.linksOfLocalGames]).
      */
     fun onGamesScanned(rommPaths: Set<String>, newLinks: Map<String, RomMGameLink>) {
         cachedRomMPaths = rommPaths
