@@ -130,6 +130,22 @@ TEST_F(DiskCacheTest, RestartKeepsTheSizeLimit) {
             on_disk += e.file_size() - DiskCache::checksum_bytes;
     EXPECT_LE(on_disk, 8u);
 }
+TEST_F(DiskCacheTest, FlushWaitsUntilBlocksOverTheLimitAreDeleted) {
+    file["size_bytes"] = 1200;
+    {
+        auto cache = open(1200);
+        for (std::uint64_t block = 0; block < 300; ++block)
+            cache->write(7, block, bytes("abcd"), tag, false);
+        cache->flush();
+        ASSERT_EQ(cache->total_bytes(), 1200u);
+    }
+    auto cache = open(4);
+    cache->flush();
+    std::size_t blocks = 0;
+    for (auto& e : fs::recursive_directory_iterator(dir / DiskCache::folder))
+        blocks += e.path().extension() == ".blk";
+    EXPECT_EQ(blocks, 1u);
+}
 TEST_F(DiskCacheTest, IgnoresHalfWrittenBlocks) {
     fs::path entry;
     {
