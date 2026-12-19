@@ -30,6 +30,9 @@ class VirtualLibrary {
     std::map<uint64_t, size_t> active_;
     std::set<uint64_t> progressive_;
     uint64_t played_ = 0;
+    const std::filesystem::path launches_;
+    std::map<uint64_t, std::vector<uint64_t>> launch_; // the blocks of the last launch by file
+    LaunchRecorder recorder_;
     inline static std::mutex handle_id_mutex_;
     inline static uint64_t next_ = 1;
     bool closed_ = false;
@@ -50,16 +53,41 @@ class VirtualLibrary {
         handle.id = id;
         handles_.emplace(h, std::move(handle));
         ++active_[id];
-        mark_played_locked();
+        downloader_.opened(files_.at(id));
         if (id == played_)
-            download_locked(id);
+            play_locked();
+        mark_played_locked();
         return h;
     }
 
     void mark_played_locked() {
-        if (active_.count(played_))
-            for (auto& h : handles_)
-                h.second.played = true;
+        if (!active_.count(played_))
+            return;
+        for (auto& h : handles_)
+            if (!std::exchange(h.second.played, true) && launch_.count(h.second.id))
+                cache_.launch(h.second.id, launch_.at(h.second.id));
+    }
+    // The game about to be played has been opened.
+    void play_locked() {
+        if (!launches_.empty() && !recorder_.active()) {
+            const auto version = [this](uint64_t id) {
+                auto f = files_.find(id);
+                return f == files_.end() ? std::string() : cache_.version(f->second);
+            };
+            const auto path = launches_ / (std::to_string(played_) + ".json");
+            auto order = LaunchOrder::load(path, version);
+            launch_.clear();
+            for (const auto& key : order)
+                launch_[key.first].push_back(key.second);
+            recorder_.begin(path, order, version);
+            if (settings_.value("enabled", true))
+                downloader_.replay(std::move(order));
+        }
+        download_locked(played_);
+    }
+    void stop_playing_locked() {
+        recorder_.end();
+        downloader_.end_replay();
     }
     void download_locked(uint64_t id) {
         if (progressive_.count(id) || !settings_.value("enabled", true))
@@ -69,9 +97,15 @@ class VirtualLibrary {
     }
 
   public:
+    // What a game reads after this much has little to do with how it starts.
+    static constexpr std::uint64_t launch_bytes = 1ULL << 30;
+    // With `launches`, a folder, the order in which each game reads its data is kept there.
     VirtualLibrary(Catalog& catalog, BlockCache& cache, ProgressiveDownloader& downloader,
-                   Json settings = {}, Catalog::Platforms platforms = std::nullopt)
-        : cache_(cache), downloader_(downloader), settings_(std::move(settings)) {
+                   Json settings = {}, Catalog::Platforms platforms = std::nullopt,
+                   std::filesystem::path launches = {})
+        : cache_(cache), downloader_(downloader), settings_(std::move(settings)),
+          launches_(std::move(launches)),
+          recorder_(static_cast<std::size_t>(launch_bytes / cache.block_size)) {
         if (settings_.is_null())
             settings_ = Json::object();
         directories_["/"];
@@ -156,15 +190,18 @@ class VirtualLibrary {
             downloader_.start(file, last);
             progressive_.insert(entry.id);
         }
-        std::vector<uint64_t> used;
+        const auto first = offset / cache_.block_size;
+        std::vector<uint64_t> launch, later;
         if (entry.played)
-            for (auto b = offset / cache_.block_size; b <= last; ++b)
+            for (auto b = first; b <= last; ++b)
                 if (entry.used.insert(b).second)
-                    used.push_back(b);
-        if (progressive_.count(entry.id))
+                    (recorder_.read({entry.id, b}) ? launch : later).push_back(b);
+        const bool expected = entry.played && downloader_.expected(entry.id, first, last);
+        if (!expected && progressive_.count(entry.id))
             downloader_.notify_read(file, offset, data.size());
         lock.unlock();
-        cache_.used(file, used);
+        cache_.used(file, launch, true);
+        cache_.used(file, later);
         return data;
     }
     void close_file(uint64_t h) {
@@ -179,6 +216,8 @@ class VirtualLibrary {
             active_.erase(id);
             progressive_.erase(id);
             downloader_.stop(id);
+            if (id == played_)
+                stop_playing_locked();
         }
     }
     // Downloads the whole game while it is open, from the moment it opens, without waiting for
@@ -189,10 +228,12 @@ class VirtualLibrary {
             throw std::logic_error("Library closed");
         if (!files_.count(id))
             throw std::out_of_range("File not found");
+        if (played_ != id)
+            stop_playing_locked();
         played_ = id;
-        mark_played_locked();
         if (active_.count(id))
-            download_locked(id);
+            play_locked();
+        mark_played_locked();
     }
     // The file of the last prefetch call, or 0.
     uint64_t played() {
@@ -215,6 +256,9 @@ class VirtualLibrary {
         for (auto id : progressive_)
             downloader_.stop(id);
         progressive_.clear();
+        for (const auto& f : active_)
+            downloader_.stop(f.first);
+        stop_playing_locked();
         active_.clear();
         handles_.clear();
     }

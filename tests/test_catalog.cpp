@@ -615,6 +615,70 @@ TEST_F(CatalogTest, VirtualLibraryStoresWhatThePlayedGameReadsLongest) {
     library.close_file(game);
     library.close_file(update);
 }
+TEST_F(CatalogTest, VirtualLibraryStartsAGameWithTheBlocksOfItsLastLaunch) {
+    populate();
+    romm::Catalog catalog(database);
+    std::mutex mutex;
+    std::vector<std::string> ranges;
+    std::atomic<unsigned> requests{0};
+    auto server = counting_api(requests);
+    romm::RomMApi api("https://example.invalid", "test", "test",
+                      [&](const std::string& url, const std::map<std::string, std::string>& headers,
+                          const romm::HttpOptions&) {
+                          const std::uint64_t id = url.find("/104/") == std::string::npos ? 101 : 104;
+                          const auto range = headers.at("Range");
+                          {
+                              std::lock_guard<std::mutex> lock(mutex);
+                              ranges.push_back(std::to_string(id) + " " + range.substr(6));
+                          }
+                          return server.content_range(id, "x", headers, {});
+                      });
+    romm::RequestScheduler scheduler;
+    const auto session = [&](const std::function<void(romm::VirtualLibrary&)>& play) {
+        ranges.clear();
+        romm::BlockCache cache(api, scheduler, 4, 400);
+        cache.max_run_bytes = 4;
+        romm::ProgressiveDownloader downloader(cache, 1, 1);
+        romm::VirtualLibrary library(catalog, cache, downloader, {}, std::nullopt,
+                                     directory / "launch");
+        play(library);
+        EXPECT_TRUE(wait_until_idle(downloader));
+    };
+    const auto open = [&](romm::VirtualLibrary& library) {
+        library.prefetch(101);
+        auto update = library.open_file(104);
+        auto game = library.open_file(101);
+        return std::make_pair(game, update);
+    };
+    session([&](romm::VirtualLibrary& library) {
+        auto files = open(library);
+        library.read_at(files.first, 40, 4);
+        library.read_at(files.second, 80, 4);
+        library.read_at(files.first, 800, 8);
+        library.close_file(files.first);
+        library.close_file(files.second);
+    });
+    // A file that is only listed isn't part of any launch.
+    session([&](romm::VirtualLibrary& library) {
+        auto listing = library.open_file(104);
+        library.read_at(listing, 0, 4);
+        library.close_file(listing);
+    });
+    session([&](romm::VirtualLibrary& library) {
+        auto files = open(library);
+        for (int i = 0; i < 2000; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::lock_guard<std::mutex> lock(mutex);
+            if (ranges.size() >= 4)
+                break;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        ASSERT_GE(ranges.size(), 4u);
+        EXPECT_EQ(std::vector<std::string>(ranges.begin(), ranges.begin() + 4),
+                  (std::vector<std::string>{"101 40-43", "104 80-83", "101 800-803", "101 804-807"}));
+        (void)files;
+    });
+}
 TEST_F(CatalogTest, VirtualLibraryEmptyFilter) {
     populate();
     romm::Catalog catalog(database);

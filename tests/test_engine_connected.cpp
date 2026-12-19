@@ -192,6 +192,18 @@ TEST_F(ConnectedEngine, ClosingAFileEndsTheReadThatWaitsForIt) {
     EXPECT_EQ(kept.get(), ROMM_OK);
     EXPECT_EQ(romm_engine_close_file(engine, other), ROMM_OK);
 }
+TEST_F(ConnectedEngine, RemembersHowAGameStarts) {
+    open();
+    ASSERT_EQ(romm_engine_prefetch_file(engine, 101), ROMM_OK);
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    char byte = 0;
+    std::size_t count = 0;
+    EXPECT_EQ(romm_engine_read_at(engine, file, 0, &byte, 1, &count), ROMM_OK);
+    ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+    close();
+    EXPECT_TRUE(fs::exists(root / "engine" / "launch" / "101.json"));
+}
 TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
     open();
     ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);

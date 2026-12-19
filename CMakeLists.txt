@@ -62,6 +62,7 @@ add_library(
     src/catalog_sync.cpp
     src/streaming.cpp
     src/disk_cache.cpp
+    src/launch.cpp
     src/trace.cpp
 )
 
@@ -175,6 +176,7 @@ if(ROMM_BUILD_TESTS)
         tests/test_catalog_sync.cpp
         tests/test_streaming.cpp
         tests/test_disk_cache.cpp
+        tests/test_launch.cpp
         tests/test_trace.cpp
     )
 

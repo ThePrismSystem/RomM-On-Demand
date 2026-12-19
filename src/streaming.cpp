@@ -581,6 +581,8 @@ bool BlockCache::load_stored(const Json& f, std::uint64_t b, bool evict, const s
         ++priority_[1].disk_hits;
         ++files_[key.first].disk_hits;
         insert_locked(key, std::move(stored->data));
+        if (!evict)
+            lru_.splice(lru_.begin(), lru_, std::prev(lru_.end()));
     }
     return true;
 }
@@ -612,12 +614,19 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
     valid(f.at("file_id").get<std::uint64_t>());
     return out;
 }
-void BlockCache::used(const Json& f, const std::vector<std::uint64_t>& blocks) {
+void BlockCache::launch(std::uint64_t id, const std::vector<std::uint64_t>& blocks) {
+    if (disk_)
+        disk_->launch(id, blocks);
+}
+std::string BlockCache::version(const Json& f) const {
+    return DiskCache::version(f, api_.server(), block_size);
+}
+void BlockCache::used(const Json& f, const std::vector<std::uint64_t>& blocks, bool launch) {
     if (!disk_)
         return;
     const auto id = f.at("file_id").get<std::uint64_t>();
     for (auto b : blocks) {
-        if (!disk_->use(id, b))
+        if (!disk_->use(id, b, launch ? DiskCache::Rank::launch : DiskCache::Rank::read))
             continue;
         Block data;
         std::string tag;
@@ -632,6 +641,10 @@ void BlockCache::used(const Json& f, const std::vector<std::uint64_t>& blocks) {
         }
         disk_->write(id, b, *data, tag, false);
     }
+}
+bool BlockCache::loaded(Key k) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return blocks_.count(k) != 0;
 }
 bool BlockCache::contains(Key k) {
     std::lock_guard<std::mutex> lock(mutex_);

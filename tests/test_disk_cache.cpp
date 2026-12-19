@@ -236,6 +236,19 @@ TEST_F(SmallDiskCache, RemembersWhatWasReadBeforeItWasStored) {
     cache->flush();
     EXPECT_EQ(stored(*cache), (Blocks{2}));
 }
+TEST_F(SmallDiskCache, KeepsTheLaunchOfTheLastSessionsOnly) {
+    auto cache = small();
+    write(*cache, {0, 1, 2, 3});
+    for (auto b : {0, 1})
+        cache->use(8, b, Rank::launch);
+    cache->launch(8, {1, 2});
+    for (auto b : {4, 5}) {
+        cache->use(8, b);
+        write(*cache, {static_cast<std::uint64_t>(b)});
+    }
+    // 3 was never read; 0 was, but is no part of the launch any more.
+    EXPECT_EQ(stored(*cache), (Blocks{1, 2, 4, 5}));
+}
 TEST_F(SmallDiskCache, AGameThatFitsReplacesOthers) {
     auto cache = small(12);
     write(*cache, {0, 1, 2});

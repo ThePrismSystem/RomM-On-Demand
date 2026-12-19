@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <utility>
 namespace romm {
 namespace fs = std::filesystem;
 namespace {
@@ -33,8 +34,9 @@ std::uint64_t checksum(const std::string& tag, const unsigned char* data, std::s
         h = (h ^ *data) * fnv_prime;
     return h;
 }
-std::string directory_name(const DiskCache::Json& file, const std::string& server,
-                           std::size_t block) {
+constexpr const char* ranks_file = "ranks";
+} // namespace
+std::string DiskCache::version(const Json& file, const std::string& server, std::size_t block) {
     auto text = [&](const char* key) {
         auto i = file.find(key);
         return i != file.end() && i->is_string() ? i->get<std::string>() : std::string();
@@ -51,6 +53,7 @@ std::string directory_name(const DiskCache::Json& file, const std::string& serve
            hex64(fnv1a(server + separator + text("full_path") + separator + text("md5_hash") +
                        separator + modified));
 }
+namespace {
 // Splits a directory name back into file id, size and block size.
 bool parse_name(const std::string& name, std::uint64_t& id, std::uint64_t& size,
                 std::uint64_t& block) {
@@ -98,7 +101,6 @@ bool write_file(const fs::path& path, const void* data, std::size_t size, const 
     out.close();
     return static_cast<bool>(out);
 }
-constexpr const char* ranks_file = "ranks";
 } // namespace
 DiskCache::DiskCache(fs::path directory, std::uint64_t max, std::size_t block, FreeSpace free_space,
                      std::uint64_t reserve, std::size_t max_pending, Trace* trace)
@@ -193,29 +195,49 @@ void DiskCache::save_ranks() {
             fs::rename(tmp, path, ec);
     }
 }
+void DiskCache::set_rank_locked(Key key, File& file, Rank rank) {
+    if (rank_of(file.ranks, key.second) == rank)
+        return;
+    if (file.ranks.empty())
+        file.ranks.resize(static_cast<std::size_t>(1 + (file.size - 1) / block_size_));
+    file.ranks[static_cast<std::size_t>(key.second)] = static_cast<unsigned char>(rank);
+    file.changed = true;
+    if (!unsaved_ && stored_.count(key.first)) {
+        unsaved_ = Clock::now();
+        cv_.notify_all();
+    }
+    auto e = entries_.find(key);
+    if (e == entries_.end())
+        return;
+    auto& from = lru_[static_cast<std::size_t>(std::exchange(e->second.rank, rank))];
+    auto& to = lru_[static_cast<std::size_t>(rank)];
+    to.splice(to.end(), from, e->second.lru);
+}
+void DiskCache::launch(std::uint64_t id, const std::vector<std::uint64_t>& blocks) {
+    const std::set<std::uint64_t> now(blocks.begin(), blocks.end());
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto a = attached_.find(id);
+    if (!usable_ || a == attached_.end())
+        return;
+    auto& file = a->second;
+    for (std::uint64_t b = 0; b < file.ranks.size(); ++b)
+        if (rank_of(file.ranks, b) == Rank::launch && !now.count(b))
+            set_rank_locked({id, b}, file, Rank::read);
+    for (auto b : now)
+        if (expected_size(file.size, b))
+            set_rank_locked({id, b}, file, Rank::launch);
+}
 bool DiskCache::use(std::uint64_t id, std::uint64_t block, Rank rank) {
     const Key key{id, block};
     std::lock_guard<std::mutex> lock(mutex_);
     auto a = attached_.find(id);
     if (!usable_ || a == attached_.end() || !expected_size(a->second.size, block))
         return false;
-    auto& file = a->second;
-    auto e = entries_.find(key);
-    if (rank_of(file.ranks, block) < rank) {
-        if (file.ranks.empty())
-            file.ranks.resize(static_cast<std::size_t>(1 + (file.size - 1) / block_size_));
-        file.ranks[static_cast<std::size_t>(block)] = static_cast<unsigned char>(rank);
-        file.changed = true;
-        if (!unsaved_ && stored_.count(id)) {
-            unsaved_ = Clock::now();
-            cv_.notify_all();
-        }
-    }
-    if (e != entries_.end()) {
-        auto& from = lru_[static_cast<std::size_t>(e->second.rank)];
-        e->second.rank = rank_of(file.ranks, block);
-        auto& to = lru_[static_cast<std::size_t>(e->second.rank)];
-        to.splice(to.end(), from, e->second.lru);
+    if (rank_of(a->second.ranks, block) < rank)
+        set_rank_locked(key, a->second, rank);
+    if (auto e = entries_.find(key); e != entries_.end()) {
+        auto& lru = lru_[static_cast<std::size_t>(e->second.rank)];
+        lru.splice(lru.end(), lru, e->second.lru);
         return false;
     }
     return storing_ != key && std::none_of(queue_.begin(), queue_.end(), [&](const Job& j) {
@@ -302,7 +324,7 @@ void DiskCache::attach(const Json& file, const std::string& server) {
     if (!usable_)
         return;
     const auto id = file.at("file_id").get<std::uint64_t>();
-    const auto name = directory_name(file, server, block_size_);
+    const auto name = version(file, server, block_size_);
     auto attached_locked = [&] {
         auto a = attached_.find(id);
         return a != attached_.end() && a->second.dir == name;
