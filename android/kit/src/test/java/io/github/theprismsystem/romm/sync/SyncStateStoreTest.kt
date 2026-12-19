@@ -26,6 +26,17 @@ class SyncStateStoreTest {
     }
 
     @Test
+    fun gamesWithTheSameKeyWaitForTheirOwnUpload() {
+        val store = store(File(temp.root, "sync-state.json"))
+        store.markPending(target("GXXE01", romId = 1))
+        store.markPending(target("GXXE01", romId = 2))
+        store.markPending(target("GXXE01", romId = 2))
+        assertEquals(listOf(1L, 2L), store.read().pending.map { it.romId })
+        store.clearPending(target("GXXE01", romId = 2))
+        assertEquals(listOf(1L), store.read().pending.map { it.romId })
+    }
+
+    @Test
     fun aStateThatCannotBeSavedIsReportedAndNeverThrows() {
         val blocked = File(temp.newFile("not-a-folder"), "sync-state.json")
         store(blocked).update { it.copy(synced = mapOf("k" to "h")) }

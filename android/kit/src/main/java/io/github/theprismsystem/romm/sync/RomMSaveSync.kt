@@ -45,6 +45,8 @@ object RomMSaveSync {
 
     private val remembered = SyncStateStore({ File(RomMManager.rommDirectory(), "sync-state.json") }) { Log.w(TAG, it) }
 
+    private val shelf = SaveShelf({ File(RomMManager.rommDirectory(), "shelved-saves") }, ::requireAdapter, remembered)
+
     /** One transfer at a time: an upload must not read a save while a download replaces it. */
     private val transfers = Mutex()
     private val menuGates = MenuGates()
@@ -147,6 +149,8 @@ object RomMSaveSync {
     private suspend fun pullBeforeBoot(path: String) {
         val gate = BootGate()
         val work = RomMManager.scope.async {
+            // Before anything that waits for the network, so the game never starts with another's saves.
+            val claimed = claim(path, gate)
             if (RomMPaths.isRomMPath(path)) {
                 if (RomMManager.ensureConnected()) {
                     RomMManager.startTrace(path)
@@ -155,8 +159,9 @@ object RomMSaveSync {
                     toast(R.string.romm_stream_unavailable)
                 }
             }
+            if (!claimed) claim(path, gate)
             val target = resolve(path) ?: return@async null
-            markPending(target)
+            remembered.markPending(target)
             runCatching {
                 // Also waits for a version just picked from the menu to be in place.
                 transfers.withLock {
@@ -184,6 +189,13 @@ object RomMSaveSync {
         if (!looked) Log.w(TAG, "Save download timed out; booting with the device's saves")
     }
 
+    /** Puts the game's own saves in place; false if the host doesn't know the game yet. */
+    private fun claim(path: String, gate: BootGate): Boolean {
+        val target = runCatching { adapter?.target(path) }.getOrNull() ?: return false
+        runCatching { gate.write { shelf.claim(target) } }.onFailure { report("Putting the game's saves in place", it) }
+        return true
+    }
+
     private suspend fun ask(key: String, offer: SaveOffer): SaveSelection? {
         val request = PickerRequest(offer, CompletableDeferred())
         requests[key] = request
@@ -206,7 +218,7 @@ object RomMSaveSync {
         RomMManager.scope.launch {
             val target = resolve(path) ?: return@launch
             runCatching { transfers.withLock { push(target) } }
-                .onSuccess { clearPending(target) }
+                .onSuccess { remembered.clearPending(target) }
                 .onFailure { report("Upload", it) }
         }
     }
@@ -215,7 +227,7 @@ object RomMSaveSync {
     suspend fun catchUp() {
         for (target in remembered.read().pending) {
             runCatching { transfers.withLock { push(target) } }
-                .onSuccess { clearPending(target) }
+                .onSuccess { remembered.clearPending(target) }
                 .onFailure { Log.w(TAG, "Catch-up upload for ${target.key} failed: ${it.message}") }
         }
     }
@@ -235,9 +247,6 @@ object RomMSaveSync {
 
     private fun requireAdapter(): SaveAdapter = adapter ?: error("Save sync isn't installed")
 
-    private fun localSet(target: SaveTarget): List<SaveMember> =
-        SaveSets.withoutLeftovers(requireAdapter().saveMembers(target))
-
     private fun names(target: SaveTarget): GameNames {
         val others = RomMManager.otherVersions(target.romId, target.key)
         return GameNames(
@@ -251,13 +260,11 @@ object RomMSaveSync {
 
     private fun slots(): IntRange = 1..(adapter?.stateSlots ?: 0)
 
-    private fun stateFile(target: SaveTarget, slot: Int): File? = requireAdapter().stateFile(target, slot)
-
     private fun localSaveHash(target: SaveTarget): String? =
-        SaveSets.readEntries(localSet(target)).takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
+        shelf.entries(target).takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
 
     private fun localStateHash(target: SaveTarget, slot: Int): String? =
-        stateFile(target, slot)?.takeIf { it.isFile }?.let { RomMHash.file(it.readBytes()) }
+        shelf.state(target, slot)?.let { RomMHash.file(it) }
 
     /** RomM's lists for the game, and what the picker would offer from them. */
     private fun prepare(target: SaveTarget, anytime: Boolean): Prepared {
@@ -286,7 +293,7 @@ object RomMSaveSync {
         val offer = prepared.offer ?: return
 
         if (offer.saves.isNotEmpty()) {
-            val entries = SaveSets.readEntries(localSet(target))
+            val entries = shelf.entries(target)
             val localHash = entries.takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
             val chosen = selection.saveId?.let { id -> prepared.saves.firstOrNull { it.id == id } }
             val plan = SavePicker.plan(chosen, localHash, prepared.saves)
@@ -302,13 +309,13 @@ object RomMSaveSync {
         for (state in offer.states) {
             val versions = RemoteSelection.statesInSlot(prepared.states, target.key, state.slot)
             val chosen = if (state.slot in selection.stateSlots) versions.firstOrNull { it.id == state.version.id } else null
-            val file = stateFile(target, state.slot) ?: continue
-            val bytes = file.takeIf { it.isFile }?.readBytes()
+            val file = shelf.stateFile(target, state.slot) ?: continue
+            val bytes = shelf.state(target, state.slot)
             val plan = SavePicker.plan(chosen, bytes?.let { RomMHash.file(it) }, versions)
             val download = plan.download
             if (offer.anytime && download == null) continue
             if (plan.uploadLocalFirst && bytes != null) api.uploadState(target.romId, file.name, bytes)
-            record(stateKey(target, state.slot), plan, download?.let { restoreState(file, it.id, gate) })
+            record(stateKey(target, state.slot), plan, download?.let { restoreState(target, state.slot, it.id, gate) })
         }
         RomMManager.prefs.lastSyncStatus = "${target.title} synced ${now()}"
     }
@@ -317,17 +324,19 @@ object RomMSaveSync {
     private fun restoreSaves(target: SaveTarget, id: Long, gate: BootGate): String {
         val entries = SaveArchive.read(client().downloadSave(id))
         writeBeforeBoot(gate) {
-            check(SaveSets.apply(requireAdapter().saveRoot(target), localSet(target), entries, allowed(target))) {
-                "RomM's save doesn't fit this game"
+            shelf.exclusively {
+                check(SaveSets.apply(shelf.root(target), shelf.members(target), entries, allowed(target))) {
+                    "RomM's save doesn't fit this game"
+                }
             }
         }
         Log.i(TAG, "Restored ${target.key} saves from RomM")
         return RomMHash.zipContents(entries)
     }
 
-    private fun restoreState(file: File, id: Long, gate: BootGate): String {
+    private fun restoreState(target: SaveTarget, slot: Int, id: Long, gate: BootGate): String {
         val bytes = client().downloadState(id)
-        writeBeforeBoot(gate) { file.writeAtomically(bytes) }
+        writeBeforeBoot(gate) { shelf.exclusively { shelf.stateFile(target, slot)!!.writeAtomically(bytes) } }
         return RomMHash.file(bytes)
     }
 
@@ -365,12 +374,11 @@ object RomMSaveSync {
         if (syncsStates()) {
             val remote = RemoteSelection.newestStatesBySlot(prepared.states, target.key)
             for (slot in slots()) {
-                val file = stateFile(target, slot) ?: continue
-                val local = file.takeIf { it.isFile }?.let { RomMHash.file(it.readBytes()) }
+                val local = localStateHash(target, slot)
                 val asset = remote[slot]
                 val key = stateKey(target, slot)
                 when (SyncDecision.decide(local, asset?.contentHash, remembered.synced(key))) {
-                    SyncAction.DOWNLOAD -> if (!turnedDown(key, asset)) setSynced(key, restoreState(file, asset!!.id, gate))
+                    SyncAction.DOWNLOAD -> if (!turnedDown(key, asset)) setSynced(key, restoreState(target, slot, asset!!.id, gate))
                     SyncAction.NOTHING -> local?.let { setSynced(key, it) }
                     else -> Unit
                 }
@@ -384,7 +392,7 @@ object RomMSaveSync {
         var conflict = false
 
         if (prefs.syncSaves) {
-            val entries = SaveSets.readEntries(localSet(target))
+            val entries = shelf.entries(target)
             val local = entries.takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
             val remote = RemoteSelection.savesNewestFirst(api.listSaves(target.romId), names(target)).firstOrNull()
             val key = savesKey(target)
@@ -402,9 +410,8 @@ object RomMSaveSync {
         if (syncsStates()) {
             val remote = RemoteSelection.newestStatesBySlot(api.listStates(target.romId), target.key)
             for (slot in slots()) {
-                val file = stateFile(target, slot) ?: continue
-                if (!file.isFile) continue
-                val bytes = file.readBytes()
+                val file = shelf.stateFile(target, slot) ?: continue
+                val bytes = shelf.state(target, slot) ?: continue
                 val local = RomMHash.file(bytes)
                 val key = stateKey(target, slot)
                 when (SyncDecision.decide(local, remote[slot]?.contentHash, remembered.synced(key))) {
@@ -423,12 +430,6 @@ object RomMSaveSync {
     }
 
     private fun setSynced(key: String, hash: String) = remembered.update { it.copy(synced = it.synced + (key to hash)) }
-
-    private fun markPending(target: SaveTarget) =
-        remembered.update { state -> state.copy(pending = state.pending.filter { it.key != target.key } + target) }
-
-    private fun clearPending(target: SaveTarget) =
-        remembered.update { state -> state.copy(pending = state.pending.filter { it.key != target.key }) }
 
     private fun report(what: String, error: Throwable) {
         Log.e(TAG, "$what of saves failed: ${error.message}")

@@ -14,7 +14,14 @@ internal data class SyncStateFile(
     val pending: List<SaveTarget> = emptyList(),
     /** RomM versions the player turned down in the save picker, by the same keys as [synced]. */
     val declined: Map<String, String> = emptyMap(),
-)
+    /** The ROM whose saves are in the host's folders, by the key of the game. */
+    val inPlace: Map<String, Long> = emptyMap(),
+) {
+    /** The ROMs that have synced saves or states for a key. */
+    fun romsWithSaves(key: String): Set<Long> =
+        synced.keys.filter { it.endsWith("|saves|$key") || it.contains("|state|$key|") }
+            .mapNotNull { it.substringBefore('|').toLongOrNull() }.toSet()
+}
 
 /**
  * What save sync remembers between sessions. A state that can't be saved, on a full device for
@@ -36,6 +43,14 @@ internal class SyncStateStore(private val file: () -> File, private val warn: (S
             warn("Saving the sync state failed: ${e.message}")
         }
     }
+
+    fun markPending(target: SaveTarget) =
+        update { state -> state.copy(pending = state.pending.without(target) + target) }
+
+    fun clearPending(target: SaveTarget) =
+        update { state -> state.copy(pending = state.pending.without(target)) }
+
+    private fun List<SaveTarget>.without(target: SaveTarget) = filter { it.key != target.key || it.romId != target.romId }
 
     fun synced(key: String): String? = read().synced.forKey(key)
 

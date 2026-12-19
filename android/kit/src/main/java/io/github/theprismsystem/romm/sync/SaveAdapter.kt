@@ -8,7 +8,8 @@ import java.io.File
 /**
  * A game whose saves sync with RomM. [key] names the game on the device (a game ID or title ID),
  * [baseName] names its files on RomM, and [detail] carries whatever else the host needs to find the
- * save again later (it is stored with saves waiting to upload).
+ * save again later (it is stored with saves waiting to upload). [savesOf] is the ROM whose saves the
+ * game continues when they aren't its own, as with the later discs of a game.
  */
 @Serializable
 data class SaveTarget(
@@ -17,7 +18,11 @@ data class SaveTarget(
     val title: String,
     val baseName: String,
     val detail: String = "",
-)
+    val savesOf: Long? = null,
+) {
+    /** The ROM the saves on the device belong to. */
+    val owner: Long get() = savesOf ?: romId
+}
 
 /** Where a host keeps a game's saves. */
 interface SaveAdapter {

@@ -118,16 +118,54 @@ class RomMGameListTest {
         val localDisc1 = game("/sdcard/Game (Disc 1).iso", "GXXE01", disc = 0)
 
         val all = listOf(local, remote, otherRegion, otherRevision, disc2, localDisc1)
-        val shown = RomMGameList.hideRemoteDuplicates(all, { it.path }, ::key)
+        val shown = RomMGameList.hideRemoteDuplicates(all, emptyMap(), { it.path }, ::key)
 
         assertEquals(listOf(local, otherRegion, otherRevision, disc2, localDisc1), shown)
+    }
+
+    @Test
+    fun aLocalGameHidesOnlyItsOwnCopyOfGamesWithTheSameKey() {
+        val local = game("/sdcard/Pokemon XD (USA).iso", "GXXE01")
+        val original = game("romm://7/Pokemon XD - Gale of Darkness (US).rvz", "GXXE01")
+        val hack = game("romm://5/Pokemon XG - Next Gen (Hack) (v1.2.1).iso", "GXXE01")
+        val all = listOf(local, original, hack)
+        assertEquals(listOf(local, hack), RomMGameList.hideRemoteDuplicates(all, emptyMap(), { it.path }, ::key))
+
+        val localHack = game("content://games/document/primary%3APokemon%20XG.iso", "GXXE01")
+        assertEquals(listOf(localHack, original), RomMGameList.hideRemoteDuplicates(listOf(localHack, original, hack), emptyMap(), { it.path }, ::key))
+    }
+
+    @Test
+    fun aLocalGameHidesEveryCopyThatItsRomHas() {
+        val local = game("/sdcard/Melee.iso", "GALE01")
+        val iso = game("romm://1/Melee.iso", "GALE01")
+        val rvz = game("romm://2/Super Smash Bros. Melee.rvz", "GALE01")
+        val hack = game("romm://3/Melee Akaneia.iso", "GALE01")
+        val romOfFile = mapOf(1L to 10L, 2L to 10L, 3L to 30L)
+        assertEquals(listOf(local, hack), RomMGameList.hideRemoteDuplicates(listOf(local, iso, rvz, hack), romOfFile, { it.path }, ::key))
+    }
+
+    @Test
+    fun aLocalGameBelongsToTheRomWithTheMostSimilarName() {
+        val romOfFile = mapOf(7L to 70L, 5L to 50L, 8L to 80L)
+        val xd = game("/sdcard/Pokemon XD (USA).iso", "GXXE01")
+        val xg = game("/sdcard/Pokemon XG.iso", "GXXE01")
+        val melee = game("/sdcard/Melee.iso", "GALE01")
+        val games = listOf(
+            xd, xg, melee,
+            game("romm://7/Pokemon XD - Gale of Darkness (US).rvz", "GXXE01"),
+            game("romm://5/Pokemon XG - Next Gen (Hack) (v1.2.1).iso", "GXXE01"),
+            game("romm://8/Super Smash Bros. Melee.rvz", "GALE01"),
+        )
+        val links = RomMGameList.linksOfLocalGames(games, romOfFile, { it.path }, ::key)
+        assertEquals(mapOf(xd.path to 70L, xg.path to 50L), links.mapValues { it.value.romId }) // Melee's key is enough
     }
 
     @Test
     fun leavesGamesWithoutAKeyAlone() {
         val a = game("/sdcard/homebrew.iso", "")
         val b = game("romm://9/homebrew.iso", "")
-        assertEquals(listOf(a, b), RomMGameList.hideRemoteDuplicates(listOf(a, b), { it.path }, ::key))
+        assertEquals(listOf(a, b), RomMGameList.hideRemoteDuplicates(listOf(a, b), emptyMap(), { it.path }, ::key))
     }
 
     @Test
@@ -136,7 +174,7 @@ class RomMGameListTest {
         val remote = "romm://5/Odyssey [0100000000010000].nsp" to "0100000000010000"
         val unknown = "romm://6/Mystery.nsp" to ""
         val shown = RomMGameList.hideRemoteDuplicates(
-            listOf(local, remote, unknown), { it.first }, { it.second.ifEmpty { null } }
+            listOf(local, remote, unknown), emptyMap(), { it.first }, { it.second.ifEmpty { null } }
         )
         assertEquals(listOf(local, unknown), shown)
     }
