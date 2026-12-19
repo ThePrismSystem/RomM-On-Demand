@@ -43,9 +43,11 @@ class CacheSettingsTest {
     }
 
     @Test
-    fun leavesAFifthOfTheMemoryToOtherApps() {
-        assertEquals(3051, CacheSettings.memoryReserveMib(15_621_188L * 1024))
-        assertEquals(1638, CacheSettings.memoryReserveMib(8L shl 30))
+    fun leavesAFifthOfTheMemoryToOtherAppsButAtMostOneAndAHalfGb() {
+        assertEquals(819, CacheSettings.memoryReserveMib(4L shl 30))
+        assertEquals(1228, CacheSettings.memoryReserveMib(6L shl 30))
+        assertEquals(1536, CacheSettings.memoryReserveMib(8L shl 30))
+        assertEquals(1536, CacheSettings.memoryReserveMib(15_621_188L * 1024))
     }
 
     @Test
