@@ -256,6 +256,8 @@ When a game starts, `romm_engine_prefetch_file` marks its file: while the file i
 
 `cache.block_size_mib` can be a fraction, in steps of 0.0625 (64 KiB). Small blocks answer small reads sooner, and consecutive missing blocks are still fetched in one request. Versions up to 1.2.0 can't read a configuration with a fractional block size or a storage cache.
 
+`cache.max_size_mib` is the most RAM the cache uses. With `cache.memory_reserve_mib` set, the cache also leaves that much of the device's available memory alone: it stops growing and gives memory back when other apps need it, down to 128 MiB. It works on Linux and Android and is off by default. Versions up to 1.2.0 can't read a configuration that has it.
+
 ### Storage cache
 
 Set `cache.disk.path` to a directory to keep downloaded blocks there, up to `cache.disk.max_size_mib`:

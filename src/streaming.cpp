@@ -82,9 +82,58 @@ void RequestScheduler::wake() {
 BlockCache::BlockCache(RomMApi& a, RequestScheduler& s, std::size_t b, std::size_t m, unsigned n,
                        double d, HttpOptions o, DiskCache* disk, Trace* trace)
     : block_size(b), max_size(m), api_(a), scheduler_(s), attempts_(n), delay_(d), options_(std::move(o)),
-      disk_(disk), trace_(trace) {
+      disk_(disk), trace_(trace), limit_(m) {
     if (!b || m < b || !n || !(d >= 0))
         throw std::invalid_argument("Invalid cache settings");
+}
+BlockCache::~BlockCache() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        closing_ = true;
+    }
+    memory_cv_.notify_all();
+    if (memory_.joinable())
+        memory_.join();
+}
+void BlockCache::keep_free(std::uint64_t reserve, Available available,
+                           std::chrono::milliseconds interval) {
+    memory_ = std::thread([this, reserve, available = std::move(available), interval] {
+        watch_memory(reserve, available, interval);
+    });
+}
+void BlockCache::watch_memory(std::uint64_t reserve, const Available& available,
+                              std::chrono::milliseconds interval) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+        memory_cv_.wait(lock, [&] { return closing_ || bytes_; });
+        if (closing_)
+            return;
+        lock.unlock();
+        const auto left = available();
+        lock.lock();
+        if (!left)
+            return;
+        const std::uint64_t usable = bytes_ + *left;
+        limit_ = static_cast<std::size_t>(std::clamp<std::uint64_t>(
+            usable - std::min(usable, reserve), std::min(minimum_size, max_size), max_size));
+        if (auto* t = trace()) {
+            Trace::Record r;
+            r.kind = Trace::Kind::memory;
+            r.offset = limit_;
+            r.size = static_cast<std::uint32_t>(*left >> 20);
+            t->add(r, 0, Trace::Clock::now());
+        }
+        make_room_locked(0);
+        memory_cv_.wait_for(lock, interval, [&] { return closing_; });
+    }
+}
+std::size_t BlockCache::limit() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return limit_;
+}
+std::uint64_t BlockCache::ahead_blocks(std::size_t maximum, double fraction) {
+    const std::size_t blocks = limit() / block_size;
+    return std::min({maximum, blocks - 1, static_cast<std::size_t>(blocks * fraction)});
 }
 void BlockCache::valid(std::uint64_t id) {
     auto i = invalid_.find(id);
@@ -112,16 +161,15 @@ BlockCache::Bytes BlockCache::fetch(const Json& f, std::uint64_t b, bool bg,
 std::uint64_t BlockCache::run_blocks() const {
     return std::max<std::uint64_t>(1, std::min(max_run_bytes, max_size) / block_size);
 }
-std::uint64_t BlockCache::capacity() const {
-    return std::max<std::uint64_t>(max_size, disk_ ? disk_->capacity() : 0);
+std::uint64_t BlockCache::capacity() {
+    return std::max<std::uint64_t>(limit(), disk_ ? disk_->capacity() : 0);
 }
 void BlockCache::attach(const Json& f) {
     if (disk_)
         disk_->attach(f, api_.server());
 }
-void BlockCache::insert_locked(Key key, Block data) {
-    auto n = data->size();
-    while (bytes_ > max_size - n) {
+void BlockCache::make_room_locked(std::size_t size) {
+    while (bytes_ && bytes_ + size > limit_) {
         auto old = lru_.front();
         if (auto* t = trace()) {
             Trace::Record r;
@@ -135,6 +183,12 @@ void BlockCache::insert_locked(Key key, Block data) {
         lru_.pop_front();
         ++evictions_;
     }
+}
+void BlockCache::insert_locked(Key key, Block data) {
+    auto n = data->size();
+    make_room_locked(n);
+    if (!bytes_)
+        memory_cv_.notify_all();
     lru_.push_back(key);
     try {
         blocks_.emplace(key, std::make_pair(std::move(data), std::prev(lru_.end())));
@@ -502,7 +556,7 @@ bool BlockCache::load_stored(const Json& f, std::uint64_t b, bool evict, const s
         valid(key.first);
         if (blocks_.count(key) || pending_.count(key))
             return true;
-        if (!evict && bytes_ + block_size > max_size)
+        if (!evict && bytes_ + block_size > limit_)
             return false;
         if (!disk_->contains(key.first, b))
             return true;
@@ -608,7 +662,7 @@ BlockCache::Json BlockCache::file_stats(std::uint64_t id) {
     auto out = file == files_.end() ? Counters{}.json() : file->second.json();
     out["cached_bytes"] = cached;
     out["total_cached_bytes"] = bytes_;
-    out["max_cached_bytes"] = max_size;
+    out["max_cached_bytes"] = limit_;
     out["total_downloaded_bytes"] = downloaded_;
     out["disk_cached_bytes"] = disk_ ? disk_->file_bytes(id) : 0;
     out["total_disk_bytes"] = disk_ ? disk_->total_bytes() : 0;

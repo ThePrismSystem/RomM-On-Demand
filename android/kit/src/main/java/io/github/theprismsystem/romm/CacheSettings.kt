@@ -18,6 +18,7 @@ object CacheSettings {
     const val MIN_STORAGE_GB = 1
     const val MAX_STORAGE_GB = 20
     private const val MIB_PER_GB = 1024
+    private const val MEMORY_RESERVE_SHARE = 5
 
     /** A custom storage size typed by the player: a whole number of GB from 1 to 20, else null. */
     fun parseStorageGb(text: String): Int? =
@@ -35,17 +36,27 @@ object CacheSettings {
         (chosen ?: available.firstOrNull())?.let { "$it/romm-cache" }
 
     /**
+     * The memory the RAM cache leaves alone, a fifth of the device's. The cache shrinks when less
+     * than that is available; Android ends other apps, such as a VPN, when memory runs out.
+     */
+    fun memoryReserveMib(deviceBytes: Long): Int = (deviceBytes / MEMORY_RESERVE_SHARE shr 20).toInt()
+
+    /**
      * The host's engine tuning with both caches set. Without a storage folder the storage cache is
      * off (an empty path).
      */
-    fun engineJson(ramGb: Int, storageGb: Int, storageDir: String?, tuning: String): String {
+    fun engineJson(ramGb: Int, storageGb: Int, storageDir: String?, tuning: String, memoryReserveMib: Int): String {
         val base = Json.parseToJsonElement(tuning).jsonObject
         val cache = base["cache"]?.jsonObject ?: JsonObject(emptyMap())
         val disk = buildJsonObject {
             put("path", storageDir ?: "")
             put("max_size_mib", storageGb * MIB_PER_GB)
         }
-        val sized = cache + mapOf("max_size_mib" to JsonPrimitive(ramGb * MIB_PER_GB), "disk" to disk)
+        val sized = cache + mapOf(
+            "max_size_mib" to JsonPrimitive(ramGb * MIB_PER_GB),
+            "memory_reserve_mib" to JsonPrimitive(memoryReserveMib),
+            "disk" to disk,
+        )
         return JsonObject(base + ("cache" to JsonObject(sized))).toString()
     }
 }

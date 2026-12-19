@@ -123,6 +123,11 @@ def show(trace, worst=10):
     frames, during = slow_frames(trace)
     print(f"Slow frames: {frames}, of which {during} while a read waited")
     print(f"Evictions from RAM: {len(trace.of(rmtr.EVICTION))}")
+    memory = trace.of(rmtr.MEMORY)
+    if memory:
+        print(f"Memory for other apps: at least {min(r.size for r in memory)} MiB; "
+              f"the RAM cache could use {min(r.offset for r in memory) // MIB} to "
+              f"{max(r.offset for r in memory) // MIB} MiB")
     if unsettled(trace):
         print(f"Downloads went on for up to {unsettled(trace)[0][1]:.1f} s after a file's last read")
     slowest = [r for r in sorted(reads, key=lambda r: -r.duration) if r.duration >= WAIT][:worst]

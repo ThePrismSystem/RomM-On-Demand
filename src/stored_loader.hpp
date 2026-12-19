@@ -14,7 +14,8 @@ class StoredBlockLoader {
         std::atomic_bool stop{false};
     };
     BlockCache& cache_;
-    const std::uint64_t window_;
+    const std::size_t maximum_;
+    const double fraction_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::map<std::uint64_t, std::shared_ptr<File>> files_;
@@ -37,7 +38,9 @@ class StoredBlockLoader {
     void follow(File& f, std::uint64_t last) {
         f.last = last;
         f.next = last + 1;
-        f.ahead = last + 1 < f.total ? std::min(window_, f.total - last - 1) : 0;
+        f.ahead = last + 1 < f.total
+                      ? std::min(cache_.ahead_blocks(maximum_, fraction_), f.total - last - 1)
+                      : 0;
     }
     void run() {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -74,8 +77,10 @@ class StoredBlockLoader {
     }
 
   public:
-    StoredBlockLoader(BlockCache& cache, std::uint64_t window) : cache_(cache), window_(window) {
-        if (cache_.stores() && window_)
+    // Reads ahead like ProgressiveDownloader. With `maximum` 0 it does nothing.
+    StoredBlockLoader(BlockCache& cache, std::size_t maximum, double fraction)
+        : cache_(cache), maximum_(maximum), fraction_(fraction) {
+        if (cache_.stores() && maximum_)
             thread_ = std::thread([this] { run(); });
     }
     ~StoredBlockLoader() {

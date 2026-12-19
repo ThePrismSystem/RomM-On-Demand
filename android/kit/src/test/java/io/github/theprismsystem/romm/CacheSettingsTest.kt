@@ -31,9 +31,10 @@ class CacheSettingsTest {
     @Test
     fun engineJsonCarriesBothCaches() {
         val tuning = """{"cache":{"block_size_mib":0.25,"foreground_slots":8}}"""
-        val json = Json.parseToJsonElement(CacheSettings.engineJson(6, 12, "/x/romm-cache", tuning))
+        val json = Json.parseToJsonElement(CacheSettings.engineJson(6, 12, "/x/romm-cache", tuning, 3051))
         val cache = json.jsonObject.getValue("cache").jsonObject
         assertEquals(6144, cache.getValue("max_size_mib").jsonPrimitive.int)
+        assertEquals(3051, cache.getValue("memory_reserve_mib").jsonPrimitive.int)
         assertEquals(0.25, cache.getValue("block_size_mib").jsonPrimitive.double, 0.0)
         assertEquals(8, cache.getValue("foreground_slots").jsonPrimitive.int)
         val disk = cache.getValue("disk").jsonObject
@@ -42,8 +43,14 @@ class CacheSettingsTest {
     }
 
     @Test
+    fun leavesAFifthOfTheMemoryToOtherApps() {
+        assertEquals(3051, CacheSettings.memoryReserveMib(15_621_188L * 1024))
+        assertEquals(1638, CacheSettings.memoryReserveMib(8L shl 30))
+    }
+
+    @Test
     fun engineJsonWithoutAStorageDirTurnsStorageOff() {
-        val json = Json.parseToJsonElement(CacheSettings.engineJson(2, 4, null, "{}"))
+        val json = Json.parseToJsonElement(CacheSettings.engineJson(2, 4, null, "{}", 0))
         val disk = json.jsonObject.getValue("cache").jsonObject.getValue("disk").jsonObject
         assertEquals("", disk.getValue("path").jsonPrimitive.content)
     }

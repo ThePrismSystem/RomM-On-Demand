@@ -1,3 +1,4 @@
+#include "memory.hpp"
 #include "progressive.hpp"
 #include "trace_file.hpp"
 #include <gtest/gtest.h>
@@ -6,6 +7,7 @@
 #include <future>
 #include <mutex>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 using namespace romm;
@@ -499,6 +501,101 @@ TEST(NativeStreaming, EvictsLeastRecentlyUsed) {
     EXPECT_FALSE(small.contains({42, 0}));
     EXPECT_TRUE(small.contains({42, 1}));
     EXPECT_EQ(small.stats()["evictions"], 1);
+}
+namespace {
+// A device with `free` bytes for the cache and everything else.
+struct Device {
+    explicit Device(BlockCache& cache, std::uint64_t bytes) : free(bytes), cache_(cache) {}
+    std::uint64_t cached() {
+        return cache_.stats()["cached_bytes"].get<std::uint64_t>();
+    }
+    void leave(std::size_t reserve) {
+        cache_.minimum_size = 8;
+        cache_.keep_free(reserve, [this] { return free - std::min(free.load(), cached()); },
+                         std::chrono::milliseconds(1));
+    }
+    std::atomic<std::uint64_t> free;
+
+  private:
+    BlockCache& cache_;
+};
+template <class F> bool soon(F f) {
+    for (int i = 0; i < 2000; ++i) {
+        if (f())
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+} // namespace
+TEST(NativeStreaming, GivesMemoryBackWhenOtherAppsNeedIt) {
+    Wide f(400);
+    Device device(f.cache, 1000);
+    device.leave(100);
+    f.cache.read(f.file, 0, 400);
+    EXPECT_EQ(device.cached(), 400u);
+    device.free = 300;
+    EXPECT_TRUE(soon([&] { return device.cached() <= 200; }));
+    EXPECT_EQ(device.cached(), 200u);
+    EXPECT_TRUE(f.cache.contains({7, 99}));
+    EXPECT_FALSE(f.cache.contains({7, 0}));
+    device.free = 1000;
+    EXPECT_TRUE(soon([&] {
+        f.cache.read(f.file, 0, 400);
+        return device.cached() == 400;
+    }));
+}
+TEST(NativeStreaming, StopsGrowingBeforeMemoryRunsOut) {
+    Wide f(4000, 4000);
+    Device device(f.cache, 300);
+    device.leave(100);
+    f.cache.read(f.file, 0, 40);
+    ASSERT_TRUE(soon([&] { return f.cache.limit() == 200; }));
+    f.cache.read(f.file, 40, 800);
+    EXPECT_LE(device.cached(), 200u);
+    EXPECT_EQ(f.cache.file_stats(7)["max_cached_bytes"], 200);
+    EXPECT_EQ(f.cache.capacity(), 200u);
+}
+TEST(NativeStreaming, KeepsALittleWhenMemoryIsShort) {
+    Wide f(400);
+    Device device(f.cache, 50);
+    device.leave(100);
+    f.cache.read(f.file, 0, 400);
+    EXPECT_TRUE(soon([&] { return f.cache.limit() == 8; }));
+    EXPECT_EQ(f.cache.read(f.file, 0, 40), f.expected(0, 40));
+    EXPECT_LE(device.cached(), 8u);
+}
+TEST(NativeStreaming, UsesTheWholeCacheWhereMemoryCannotBeMeasured) {
+    Wide f(400);
+    std::atomic<unsigned> asked{0};
+    f.cache.keep_free(1000, [&]() -> std::optional<std::uint64_t> {
+        ++asked;
+        return std::nullopt;
+    }, std::chrono::milliseconds(1));
+    f.cache.read(f.file, 0, 400);
+    ASSERT_TRUE(soon([&] { return asked != 0; }));
+    f.cache.read(f.file, 0, 400);
+    EXPECT_EQ(f.cache.limit(), 1024u);
+    EXPECT_EQ(f.cache.stats()["evictions"], 0);
+}
+TEST(Memory, ReadsWhatTheKernelCallsAvailable) {
+    std::istringstream meminfo("MemTotal:       15621188 kB\nMemFree:         1390556 kB\n"
+                               "MemAvailable:    6316816 kB\nBuffers:          227112 kB\n");
+    EXPECT_EQ(available_memory(meminfo), 6316816ULL * 1024);
+    std::istringstream old("MemTotal:       15621188 kB\nMemFree:         1390556 kB\n");
+    EXPECT_EQ(available_memory(old), std::nullopt);
+}
+TEST(NativeProgressive, ReadsAheadLessWhenTheCacheHasShrunk) {
+    Wide f(4000, 1000); // 250 blocks, so that 25% of them are 62
+    Device device(f.cache, 180);
+    device.leave(100); // 80 bytes, 20 blocks
+    f.cache.read(f.file, 0, 4);
+    ASSERT_TRUE(soon([&] { return f.cache.limit() == 80; }));
+    ProgressiveDownloader d(f.cache, 8, 1, true, 64, .25);
+    d.start(f.file, 0);
+    ASSERT_TRUE(soon([&] { return d.idle(); }));
+    EXPECT_TRUE(f.cache.contains({7, 5}));
+    EXPECT_FALSE(f.cache.contains({7, 6}));
 }
 TEST(NativeStreaming, PriorityAndFileCounters) {
     Fixture f;

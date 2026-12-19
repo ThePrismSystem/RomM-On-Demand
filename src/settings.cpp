@@ -17,6 +17,7 @@ Settings default_settings() {
         "cache": {
             "block_size_mib": 1.0,
             "max_size_mib": 2048,
+            "memory_reserve_mib": 0.0,
             "disk": {
                 "path": "",
                 "max_size_mib": 4096
@@ -189,6 +190,8 @@ Settings SettingsStore::save(const Settings& values) const {
     auto saved = normalized;
     if (saved["cache"]["disk"]["path"] == "")
         saved["cache"].erase("disk");
+    if (saved["cache"]["memory_reserve_mib"] == 0)
+        saved["cache"].erase("memory_reserve_mib");
 
     atomic_write(path_, saved.dump(4) + "\n", false);
 

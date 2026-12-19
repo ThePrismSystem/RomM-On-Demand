@@ -39,7 +39,7 @@
     <string name="romm_sync_now">Upload now</string>
     <string name="romm_sync_last">Last sync: %1$s</string>
     <string name="romm_cache_heading">Streaming cache</string>
-    <string name="romm_cache_description">Streamed game data is kept in RAM and in a storage cache, so the game doesn\'t download the same parts twice. A game that fits in the storage cache is downloaded whole while you play. Changes apply as soon as no game is reading from RomM.</string>
+    <string name="romm_cache_description">Streamed game data is kept in RAM and in a storage cache, so the game doesn\'t download the same parts twice. A game that fits in the storage cache is downloaded whole while you play. The RAM cache shrinks when other apps need the memory. Changes apply as soon as no game is reading from RomM.</string>
     <string name="romm_ram_cache">RAM cache</string>
     <string name="romm_storage_cache">Storage cache</string>
     <string name="romm_cache_gb">%1$d GB</string>
