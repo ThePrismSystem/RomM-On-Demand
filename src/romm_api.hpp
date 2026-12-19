@@ -55,6 +55,13 @@ class RomMApi {
                       std::uint64_t page_size = 100,
                       const std::vector<std::uint64_t>& platform_ids = {}) const;
 
+    // The notes of a game that the user can see and that have this tag.
+    Json get_notes(std::uint64_t rom_id, const std::string& tag,
+                   const std::function<bool()>& is_cancelled) const;
+    // Adds a note to a game, or replaces one of the user's own.
+    void save_note(std::uint64_t rom_id, std::optional<std::uint64_t> note_id, const Json& note,
+                   const std::function<bool()>& is_cancelled) const;
+
     std::string content_url(std::uint64_t file_id, const std::string& filename) const;
 
     HttpResponse content_range(std::uint64_t file_id, const std::string& filename,
@@ -65,8 +72,8 @@ class RomMApi {
     const std::string& username() const noexcept;
 
   private:
-    Json get_json(const std::string& endpoint,
-                  bool optional_resource = false) const;
+    Json get_json(const std::string& endpoint, bool optional_resource = false,
+                  const std::function<bool()>& is_cancelled = {}) const;
     void log_in(const std::function<bool()>& is_cancelled) const;
     // Sends a request with the login session, if there is one.
     HttpResponse send(const std::string& url, std::map<std::string, std::string> headers,

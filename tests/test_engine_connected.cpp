@@ -1,4 +1,5 @@
 // The C API of a connected engine, against a RomM server on a loopback port.
+#include "content_id.hpp"
 #include "fake_romm.hpp"
 #include "trace_file.hpp"
 #include <gtest/gtest.h>
@@ -203,6 +204,53 @@ TEST_F(ConnectedEngine, RemembersHowAGameStarts) {
     ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
     close();
     EXPECT_FALSE(fs::is_empty(root / "engine" / "launch"));
+}
+TEST_F(ConnectedEngine, SharesHowAGameStartsThroughRomM) {
+    server.md5 = FakeRomM::content_md5;
+    const auto kept = root / "engine" / "launch" / (server.md5 + "-s2097152-b1048576.json");
+    const auto learned = [&] {
+        std::ifstream in(kept);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    // Plays the game on a new device: reads a byte of these blocks and quits once `until` is true.
+    const auto play = [&](const std::vector<std::uint64_t>& blocks, const std::string& after,
+                          auto until) {
+        fs::remove_all(root / "engine");
+        open();
+        const auto changed = R"({"cache":{"progressive":{"share_order_after_seconds":)" + after + "}}}";
+        EXPECT_EQ(romm_engine_set_settings(engine, changed.c_str()), ROMM_OK);
+        EXPECT_EQ(romm_engine_prefetch_file(engine, 101), ROMM_OK);
+        romm_handle_t file = 0;
+        EXPECT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+        char byte = 0;
+        std::size_t count = 0;
+        for (auto b : blocks)
+            EXPECT_EQ(romm_engine_read_at(engine, file, b << 20, &byte, 1, &count), ROMM_OK);
+        EXPECT_TRUE(soon(until)) << learned();
+        EXPECT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+        close();
+    };
+    // Nothing is shared with 0.
+    play({1, 0}, "0", [&] { return server.note_requests == 1; });
+    EXPECT_TRUE(server.notes().empty());
+    play({1, 0}, "0.5", [&] { return !server.notes().empty(); });
+    ASSERT_EQ(server.notes().size(), 1u);
+    EXPECT_TRUE(has(server.notes()[0], R"("tags":["read-order"])")) << server.notes()[0];
+    // Another device reads nothing yet, and knows the order.
+    play({}, "0.01", [&] { return has(learned(), R"("order":[0,1,0,0])"); });
+    // It adds no note of its own, as this one fits.
+    play({0}, "0.01", [&] { return has(learned(), "0,1"); });
+    EXPECT_TRUE(has(learned(), R"("order":[0,0,0,1])")) << learned();
+    EXPECT_EQ(server.notes().size(), 1u);
+}
+TEST_F(ConnectedEngine, FirmwareHasNoOrderToShare) {
+    open();
+    const auto id = romm::firmware_file_id(1);
+    ASSERT_EQ(romm_engine_prefetch_file(engine, id), ROMM_OK);
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, id, &file), ROMM_OK);
+    EXPECT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+    EXPECT_EQ(server.note_requests, 0u);
 }
 TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
     open();

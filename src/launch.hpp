@@ -49,6 +49,8 @@ class LaunchRecorder {
     // A game starts. `older` is its order from the sessions before.
     void begin(std::filesystem::path path, LaunchOrder::Saved older, LaunchOrder::Name name);
     bool active();
+    // Replaces the order from before, which may become known while the game runs, and saves it.
+    void known(LaunchOrder::Saved older);
     // Adds a block that the game read. Returns whether it is part of the launch.
     bool read(LaunchOrder::Key);
     void end();

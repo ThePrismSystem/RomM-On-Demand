@@ -87,22 +87,22 @@ const std::string& RomMApi::username() const noexcept {
     return username_;
 }
 
-RomMApi::Json RomMApi::get_json(const std::string& endpoint,
-                                  bool optional_resource) const {
+RomMApi::Json RomMApi::get_json(const std::string& endpoint, bool optional_resource,
+                                const std::function<bool()>& is_cancelled) const {
     const auto url = server_ + endpoint;
 
     const std::map<std::string, std::string> headers{{"Accept", "application/json"}};
 
     HttpOptions options{};
     options.allow_http = allow_http_;
-    options.cancelled = [this] { return cancelled(); };
+    options.cancelled = [&] { return cancelled() || (is_cancelled && is_cancelled()); };
 
-    if (cancelled())
+    if (options.cancelled())
         throw HttpCancelled("API request cancelled");
 
     auto response = send(url, headers, options);
 
-    if (cancelled())
+    if (options.cancelled())
         throw HttpCancelled("API request cancelled");
 
     if (response.status == 401)
@@ -194,6 +194,34 @@ HttpResponse RomMApi::send(const std::string& url, std::map<std::string, std::st
         }
     }
     return response;
+}
+
+RomMApi::Json RomMApi::get_notes(std::uint64_t rom_id, const std::string& tag,
+                                 const std::function<bool()>& is_cancelled) const {
+    return get_json("/api/roms/" + std::to_string(rom_id) +
+                        "/notes?tags=" + HttpClient::encode_path_segment(tag),
+                    true, is_cancelled);
+}
+
+void RomMApi::save_note(std::uint64_t rom_id, std::optional<std::uint64_t> note_id,
+                        const Json& note, const std::function<bool()>& is_cancelled) const {
+    auto url = server_ + "/api/roms/" + std::to_string(rom_id) + "/notes";
+    if (note_id)
+        url += "/" + std::to_string(*note_id);
+
+    HttpOptions options{};
+    options.allow_http = allow_http_;
+    options.cancelled = [&] { return cancelled() || is_cancelled(); };
+    options.post = true;
+    options.put = note_id.has_value();
+    options.body = note.dump();
+
+    // Without the login session, as RomM wants a token with every change that uses one.
+    const std::map<std::string, std::string> headers{{"Content-Type", "application/json"}};
+    const auto response =
+        transport_ ? transport_(url, headers, options) : http_.get(url, headers, options);
+    if (response.status < 200 || response.status > 299)
+        throw HttpStatusError("Unexpected RomM HTTP status: " + std::to_string(response.status));
 }
 
 RomMApi::Json RomMApi::get_platforms() const {

@@ -3,6 +3,7 @@
 #include "catalog.hpp"
 #include "content_id.hpp"
 #include "disk_cache.hpp"
+#include "shared_launch.hpp"
 #include "storage.hpp"
 #include <fstream>
 namespace romm {
@@ -36,6 +37,7 @@ class VirtualLibrary {
     const std::filesystem::path launches_;
     LaunchOrder::Saved launch_;               // of the game being played
     std::map<std::string, uint64_t> matched_; // its files that have been found, by their content
+    bool own_launch_ = false;                 // whether this device recorded it
     // What the files have in them. The recorder asks for it from its own thread.
     std::mutex content_mutex_;
     std::map<uint64_t, std::string> content_;
@@ -46,6 +48,8 @@ class VirtualLibrary {
     inline static std::mutex handle_id_mutex_;
     inline static uint64_t next_ = 1;
     bool closed_ = false;
+    bool sharing_ = false;                // since the game being played is open
+    std::unique_ptr<SharedLaunch> shared_; // last, as its thread uses the rest
     uint64_t open_locked(uint64_t id) {
         if (closed_)
             throw std::logic_error("Library closed");
@@ -120,6 +124,16 @@ class VirtualLibrary {
             return;
         for (auto& h : handles_)
             h.second.played = true;
+        if (shared_ && !is_firmware_file_id(played_)) {
+            const auto& game = files_.at(played_);
+            if (!std::exchange(sharing_, true))
+                shared_->begin(game, static_cast<size_t>(std::count_if(
+                                         files_.begin(), files_.end(), [&](const auto& f) {
+                                             return f.second.at("rom_id") == game.at("rom_id");
+                                         })));
+            for (const auto& f : active_)
+                shared_->opened(files_.at(f.first));
+        }
         std::set<uint64_t> found;
         if (!recorder_.active()) {
             const auto name = content(played_);
@@ -127,6 +141,7 @@ class VirtualLibrary {
                 return;
             const auto path = launches_ / (name + ".json");
             launch_ = LaunchOrder::load(path);
+            own_launch_ = !launch_.order.empty();
             matched_ = {{name, played_}};
             recorder_.begin(path, launch_, [this](uint64_t id) { return content(id); });
             found.insert(played_);
@@ -152,7 +167,31 @@ class VirtualLibrary {
         if (settings_.value("enabled", true))
             downloader_.replay(std::move(order));
     }
+    // Starts a game that this device hasn't played yet like others did. Called from the thread of
+    // `shared_`.
+    void use_shared(uint64_t game, const std::vector<Json>& files, const LaunchOrder::Blocks& blocks,
+                    const std::atomic_bool& stop) {
+        for (const auto& f : files)
+            identify(f, true, &stop);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stop || game != played_ || own_launch_ || !recorder_.active())
+            return;
+        launch_ = LaunchOrder::by_content(blocks, [this](uint64_t id) { return content(id); });
+        recorder_.known(launch_);
+        matched_.clear();
+        std::set<uint64_t> found;
+        for (const auto& f : active_) {
+            const auto name = content(f.first);
+            if (std::find(launch_.files.begin(), launch_.files.end(), name) != launch_.files.end() &&
+                matched_.emplace(name, f.first).second)
+                found.insert(f.first);
+        }
+        if (!found.empty())
+            launch_files_locked(found);
+    }
     void stop_playing_locked() {
+        if (shared_ && std::exchange(sharing_, false))
+            shared_->end();
         recorder_.end();
         downloader_.end_replay();
     }
@@ -167,10 +206,11 @@ class VirtualLibrary {
     // What a game reads after this much has little to do with how it starts.
     static constexpr std::uint64_t launch_bytes = 1ULL << 30;
     // With `launches`, a folder, the order in which each game reads its data is kept there, by the
-    // game's content. It also fits the same game on another server.
+    // game's content. It also fits the same game on another server. With `api`, games share their
+    // orders through RomM.
     VirtualLibrary(Catalog& catalog, BlockCache& cache, ProgressiveDownloader& downloader,
                    Json settings = {}, Catalog::Platforms platforms = std::nullopt,
-                   std::filesystem::path launches = {})
+                   std::filesystem::path launches = {}, RomMApi* api = nullptr)
         : cache_(cache), downloader_(downloader), settings_(std::move(settings)),
           launches_(std::move(launches)),
           recorder_(static_cast<std::size_t>(launch_bytes / cache.block_size)) {
@@ -204,6 +244,13 @@ class VirtualLibrary {
         for (const auto& p : paths_)
             if (directories_.count(p.first))
                 throw std::runtime_error("File/directory collision");
+        if (api && !launches_.empty() && settings_.value("enabled", true))
+            shared_ = std::make_unique<SharedLaunch>(
+                cache, *api, settings_.value("share_order_after_seconds", 150.0),
+                static_cast<std::size_t>(launch_bytes / cache.block_size),
+                [this](auto game, const auto& files, const auto& blocks, const auto& stop) {
+                    use_shared(game, files, blocks, stop);
+                });
     }
     Json list_files(bool include_firmware = true) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -275,6 +322,8 @@ class VirtualLibrary {
             for (auto b = first; b <= last; ++b)
                 if (entry.used.insert(b).second)
                     (recorder_.read({entry.id, b}) ? launch : later).push_back(b);
+        if (entry.played && shared_)
+            shared_->read(entry.id, offset, data.size());
         const bool expected = entry.played && downloader_.expected(entry.id, first, last);
         if (!expected && progressive_.count(entry.id))
             downloader_.notify_read(file, offset, data.size());

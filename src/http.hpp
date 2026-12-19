@@ -27,8 +27,9 @@ struct HttpOptions {
     bool new_connection = false;
     std::size_t maximum_response_bytes = 32 * 1024 * 1024;
     bool allow_http = false;
-    // Sends a POST without a body instead of a GET.
-    bool post = false;
+    // Sends a POST with `body` instead of a GET, or a PUT if `put` is also set.
+    bool post = false, put = false;
+    std::string body;
     std::function<bool()> cancelled;
     // Called with the response so far whenever more of its body has arrived. What it throws ends
     // the request and reaches the caller of get().

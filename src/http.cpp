@@ -297,8 +297,10 @@ HttpResponse HttpClient::get(const std::string& url,
     set(CURLOPT_HTTPHEADER, request_headers.list);
     if (options.post) {
         set(CURLOPT_POST, 1L);
-        set(CURLOPT_POSTFIELDSIZE, 0L);
-        set(CURLOPT_POSTFIELDS, "");
+        set(CURLOPT_POSTFIELDSIZE, static_cast<long>(options.body.size()));
+        set(CURLOPT_POSTFIELDS, options.body.c_str());
+        if (options.put)
+            set(CURLOPT_CUSTOMREQUEST, "PUT");
     }
     set(CURLOPT_HTTP_CONTENT_DECODING, 0L);
     set(CURLOPT_WRITEFUNCTION, write_body);

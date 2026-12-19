@@ -33,7 +33,8 @@ Settings default_settings() {
                 "minimum_file_size_mib": 32,
                 "minimum_open_seconds": 0.5,
                 "minimum_read_calls": 8,
-                "minimum_unique_blocks": 2
+                "minimum_unique_blocks": 2,
+                "share_order_after_seconds": 150.0
             },
             "read_ahead": {
                 "enabled": true,
@@ -192,6 +193,10 @@ Settings SettingsStore::save(const Settings& values) const {
         saved["cache"].erase("disk");
     if (saved["cache"]["memory_reserve_mib"] == 0)
         saved["cache"].erase("memory_reserve_mib");
+    auto& progressive = saved["cache"]["progressive"];
+    if (progressive["share_order_after_seconds"] ==
+        default_settings()["cache"]["progressive"]["share_order_after_seconds"])
+        progressive.erase("share_order_after_seconds");
 
     atomic_write(path_, saved.dump(4) + "\n", false);
 

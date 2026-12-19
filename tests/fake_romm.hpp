@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 class FakeRomM {
   public:
@@ -33,6 +34,16 @@ class FakeRomM {
     std::atomic<unsigned> connections{0};
     std::atomic_bool drop_firmware{false}, fail_firmware{false};
     std::atomic<unsigned> platform_requests{0}, list_requests{0}, logins{0};
+    // What the games' files have in them, and what the server says about it. Set it before the
+    // engine connects.
+    static constexpr const char* content_md5 = "3e6ce9b9fbdf2f24155cabf87f0f97cb";
+    std::string md5;
+    std::atomic<unsigned> note_requests{0};
+    // Notes of the GameCube game, as RomM returns them.
+    std::vector<std::string> notes() {
+        std::lock_guard<std::mutex> lock(notes_mutex_);
+        return notes_;
+    }
     // Requests for which a server would have to check the password.
     std::atomic<unsigned> password_checks{0};
 
@@ -75,6 +86,8 @@ class FakeRomM {
     std::atomic<unsigned> silent_{0};
     std::thread accepting_;
     std::list<std::thread> connections_;
+    std::mutex notes_mutex_;
+    std::vector<std::string> notes_;
 
     void accept() {
         while (!closed_) {
@@ -108,7 +121,7 @@ class FakeRomM {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         --held;
     }
-    static std::string rom(int id, int platform, const std::string& slug) {
+    std::string rom(int id, int platform, const std::string& slug) {
         auto name = "Game" + std::to_string(id) + ".iso", size = std::to_string(file_size);
         auto path = "roms/" + slug;
         return R"({"id":)" + std::to_string(id) + R"(,"platform_id":)" + std::to_string(platform) +
@@ -119,6 +132,7 @@ class FakeRomM {
                std::to_string(100 + id) + R"(,"rom_id":)" + std::to_string(id) +
                R"(,"file_name":")" + name + R"(","file_path":")" + path + R"(","full_path":")" +
                path + "/" + name + R"(","file_size_bytes":)" + size +
+               (md5.empty() ? "" : R"(,"md5_hash":")" + md5 + '"') +
                R"(,"last_modified":"2026-01-01T00:00:00"}]})";
     }
     void json(int socket, const std::string& body) {
@@ -195,6 +209,26 @@ class FakeRomM {
                 items += (total++ ? "," : "") + rom(r.first, r.second, r.second == 7 ? "gc" : "psx");
             }
             json(socket, R"({"total":)" + std::to_string(total) + R"(,"items":[)" + items + "]}");
+        } else if (path.rfind("/api/roms/1/notes", 0) == 0) {
+            const auto length = request.find("Content-Length: "), body = request.find("\r\n\r\n") + 4;
+            std::unique_lock<std::mutex> lock(notes_mutex_);
+            if (request[0] == 'P') {
+                const auto size = std::stoul(request.substr(length + 16));
+                while (request.size() < body + size) {
+                    auto n = ::recv(socket, buffer, sizeof buffer, 0);
+                    if (n <= 0)
+                        return false;
+                    request.append(buffer, static_cast<std::size_t>(n));
+                }
+                notes_.push_back(R"({"id":)" + std::to_string(notes_.size() + 1) +
+                                 R"(,"username":"u",)" + request.substr(body + 1));
+            } else
+                ++note_requests;
+            std::string list;
+            for (const auto& n : notes_)
+                list += (list.empty() ? "" : ",") + n;
+            lock.unlock();
+            json(socket, "[" + list + "]");
         } else if (!missing && path.find("/files/content/") != std::string::npos) {
             content(socket, request);
         } else {
