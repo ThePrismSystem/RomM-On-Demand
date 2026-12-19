@@ -655,6 +655,17 @@ TEST(NativeLaunch, StaysWithinAThirdOfTheCacheAheadOfTheGame) {
     ASSERT_TRUE(l.settled());
     EXPECT_EQ(l.requested(), (std::vector<std::uint64_t>{99, 97, 95, 93, 91, 89, 87}));
 }
+TEST(NativeLaunch, GoesOnWhereItWasWhenTheListGrows) {
+    Launch l(60); // 5 blocks ahead of the game
+    l.replay({10, 11, 12});
+    ASSERT_TRUE(l.settled());
+    for (std::uint64_t b : {10, 11, 40})
+        l.downloader->expected(7, b, b);
+    // Three of these have been read by now.
+    l.replay({10, 40, 11, 12, 20, 22, 24, 26, 28, 30, 32});
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested(), (std::vector<std::uint64_t>{10, 11, 12, 20, 22, 24, 26}));
+}
 TEST(NativeLaunch, WaitsForAFileToOpen) {
     Launch l;
     l.downloader->replay({{7, 5}, {7, 6}});

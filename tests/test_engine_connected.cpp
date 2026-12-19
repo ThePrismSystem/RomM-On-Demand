@@ -202,7 +202,7 @@ TEST_F(ConnectedEngine, RemembersHowAGameStarts) {
     EXPECT_EQ(romm_engine_read_at(engine, file, 0, &byte, 1, &count), ROMM_OK);
     ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
     close();
-    EXPECT_TRUE(fs::exists(root / "engine" / "launch" / "101.json"));
+    EXPECT_FALSE(fs::is_empty(root / "engine" / "launch"));
 }
 TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
     open();

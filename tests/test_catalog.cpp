@@ -652,6 +652,8 @@ TEST_F(CatalogTest, VirtualLibraryStartsAGameWithTheBlocksOfItsLastLaunch) {
     };
     session([&](romm::VirtualLibrary& library) {
         auto files = open(library);
+        library.read_at(files.first, 0, 4);
+        library.read_at(files.second, 0, 4);
         library.read_at(files.first, 40, 4);
         library.read_at(files.second, 80, 4);
         library.read_at(files.first, 800, 8);
@@ -669,15 +671,145 @@ TEST_F(CatalogTest, VirtualLibraryStartsAGameWithTheBlocksOfItsLastLaunch) {
         for (int i = 0; i < 2000; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             std::lock_guard<std::mutex> lock(mutex);
-            if (ranges.size() >= 4)
+            if (ranges.size() >= 6)
                 break;
         }
         std::lock_guard<std::mutex> lock(mutex);
-        ASSERT_GE(ranges.size(), 4u);
-        EXPECT_EQ(std::vector<std::string>(ranges.begin(), ranges.begin() + 4),
-                  (std::vector<std::string>{"101 40-43", "104 80-83", "101 800-803", "101 804-807"}));
+        ASSERT_GE(ranges.size(), 6u);
+        EXPECT_EQ(std::vector<std::string>(ranges.begin(), ranges.begin() + 6),
+                  (std::vector<std::string>{"101 0-3", "104 0-3", "101 40-43", "104 80-83", "101 800-803",
+                                            "101 804-807"}));
         (void)files;
     });
+}
+namespace {
+// Games played from several servers that list the same files in their own way. Each file has 1024
+// bytes, with its content's number in the first of them.
+class LaunchOnServers : public CatalogTest {
+  protected:
+    struct Listed {
+        std::uint64_t id;
+        char content;
+        std::string md5 = {};
+    };
+    // Lists `files` on a server, then plays the first one with the others open: an emulator reads
+    // the start of each file, then `reads`, pairs of a file's place in the list and an offset.
+    // Returns what was downloaded, as "content offset", without what `play` read itself.
+    std::vector<std::string> play(const std::string& server, const std::vector<Listed>& files,
+                                  const std::vector<std::pair<std::size_t, std::uint64_t>>& reads,
+                                  std::size_t ahead = 0) {
+        const auto list = directory / (std::to_string(++servers_) + ".db");
+        romm::Catalog catalog(list);
+        catalog.initialize();
+        auto json = romm::Catalog::Json::array();
+        for (const auto& f : files) {
+            auto file = sample_file();
+            const auto name = std::to_string(f.id) + ".bin";
+            file["file_id"] = f.id;
+            file["filename"] = name;
+            file["file_path"] = "roms/nes";
+            file["full_path"] = "roms/nes/" + name;
+            file["virtual_path"] = "/nes/" + name;
+            file["size_bytes"] = 1024;
+            file["md5_hash"] = f.md5.empty() ? romm::Catalog::Json(nullptr) : romm::Catalog::Json(f.md5);
+            json.push_back(file);
+        }
+        catalog.replace(romm::Catalog::Json::array({sample_rom()}), json, identity_a, timestamp);
+        std::mutex mutex;
+        std::vector<std::string> downloads;
+        romm::RomMApi api(server, "test", "test",
+                          [&](const std::string& url, const std::map<std::string, std::string>& headers,
+                              const romm::HttpOptions&) {
+                              const auto* file = &files.front();
+                              for (const auto& f : files)
+                                  if (url.find("/" + std::to_string(f.id) + "/") != std::string::npos)
+                                      file = &f;
+                              const auto range = headers.at("Range").substr(6);
+                              const auto start = std::stoull(range), end = std::stoull(range.substr(range.find('-') + 1));
+                              romm::HttpResponse r;
+                              r.status = 206;
+                              r.headers["etag"] = "\"test\"";
+                              r.headers["content-range"] = "bytes " + range + "/1024";
+                              r.body.assign(end - start + 1, 0);
+                              if (!start)
+                                  r.body[0] = static_cast<std::uint8_t>(file->content);
+                              std::lock_guard<std::mutex> lock(mutex);
+                              downloads.push_back(file->content + (" " + std::to_string(start)));
+                              return r;
+                          });
+        romm::RequestScheduler scheduler;
+        romm::BlockCache cache(api, scheduler, 4, 800);
+        cache.max_run_bytes = 4;
+        romm::ProgressiveDownloader downloader(cache, 1, 1);
+        // Without reading ahead, only a known order downloads anything.
+        romm::VirtualLibrary library(catalog, cache, downloader, {{"minimum_read_calls", 1000}},
+                                     std::nullopt, directory / "launch");
+        library.prefetch(files.front().id);
+        std::vector<std::uint64_t> open;
+        for (const auto& f : files)
+            open.push_back(library.open_file(f.id));
+        for (auto h : open)
+            library.read_at(h, 0, 4);
+        for (const auto& r : reads)
+            library.read_at(open.at(r.first), r.second, 4);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(ahead ? 3 : 0);
+        const auto found = [&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return static_cast<std::size_t>(std::count_if(downloads.begin(), downloads.end(), [](const auto& d) {
+                       return std::stoi(d.substr(2)) >= far;
+                   })) >= ahead;
+        };
+        while (!found() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (auto h : open)
+            library.close_file(h);
+        EXPECT_TRUE(wait_until_idle(downloader));
+        std::vector<std::string> out;
+        for (const auto& d : downloads)
+            if (std::stoi(d.substr(2)) >= far)
+                out.push_back(d);
+        return out;
+    }
+    static constexpr int far = 900; // the usual download doesn't get here in time
+    const std::string home = "https://home.invalid", away = "https://away.invalid";
+    const std::string md5_a = std::string(31, '0') + "a", md5_b = std::string(31, '0') + "b";
+
+  private:
+    int servers_ = 0;
+};
+} // namespace
+TEST_F(LaunchOnServers, TheOrderFitsTheSameContentOnAnotherServer) {
+    play(home, {{101, 'A'}, {104, 'B'}}, {{0, 960}, {1, 940}, {0, 920}});
+    // What the second file has in it turns out a moment later.
+    const auto again = play(away, {{7, 'A'}, {3, 'B'}}, {}, 3);
+    EXPECT_EQ(std::set<std::string>(again.begin(), again.end()),
+              (std::set<std::string>{"A 960", "B 940", "A 920"}));
+}
+TEST_F(LaunchOnServers, TheOrderFitsAFileWithTheSameHash) {
+    play(home, {{101, 'A', md5_a}}, {{0, 960}, {0, 920}});
+    EXPECT_EQ(play(away, {{7, 'A', md5_a}}, {}, 2), (std::vector<std::string>{"A 960", "A 920"}));
+}
+TEST_F(LaunchOnServers, KeepsTheOrderOfAnUpdateThatWasNotOpened) {
+    play(home, {{101, 'A'}, {104, 'B'}}, {{0, 960}, {1, 940}});
+    play(home, {{101, 'A'}}, {{0, 920}});
+    EXPECT_EQ(play(home, {{101, 'A'}, {104, 'B'}}, {}, 3),
+              (std::vector<std::string>{"A 920", "A 960", "B 940"}));
+}
+TEST_F(LaunchOnServers, SurvivesADamagedListOfKnownContent) {
+    play(home, {{101, 'A'}}, {{0, 960}, {0, 920}});
+    ASSERT_TRUE(std::filesystem::exists(directory / "launch" / "content.json"));
+    for (const char* text : {"", "[]", R"({"x": 5})"}) {
+        std::ofstream(directory / "launch" / "content.json") << text;
+        EXPECT_EQ(play(home, {{101, 'A'}}, {}, 2), (std::vector<std::string>{"A 960", "A 920"})) << text;
+    }
+}
+TEST_F(LaunchOnServers, OtherContentStartsWithoutAnOrder) {
+    play(home, {{101, 'A'}}, {{0, 960}, {0, 920}});
+    play(home, {{102, 'A', md5_a}}, {{0, 980}});
+    const auto other = play(away, {{101, 'C'}}, {});
+    EXPECT_EQ(std::count(other.begin(), other.end(), "C 960"), 0);
+    const auto hashed = play(away, {{102, 'A', md5_b}}, {});
+    EXPECT_EQ(std::count(hashed.begin(), hashed.end(), "A 980"), 0);
 }
 TEST_F(CatalogTest, VirtualLibraryEmptyFilter) {
     populate();

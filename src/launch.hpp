@@ -17,13 +17,23 @@ namespace romm {
 namespace LaunchOrder {
 using Key = BlockCache::Key; // file and block
 using Blocks = std::vector<Key>;
-// Names the version of a file. A block belongs to one version only.
-using Version = std::function<std::string(std::uint64_t)>;
+// Names the content of a file, or returns nothing while it is unknown.
+using Name = std::function<std::string(std::uint64_t)>;
+// An order for any server, where the same files can have other ids: its blocks have a place in
+// `files` where a Key has a file's id.
+struct Saved {
+    std::vector<std::string> files; // names of their content
+    Blocks order;
+};
+// Leaves out files without a name.
+Saved by_content(const Blocks&, const Name&);
+// The blocks of the files that are `here`, a list of names and ids.
+Blocks match(const Saved&, const std::map<std::string, std::uint64_t>& here);
 // Up to `limit` blocks: all of `newer`, then what only `older` has.
-Blocks merge(const Blocks& newer, const Blocks& older, std::size_t limit);
-// Leaves out the files whose version isn't the saved one. Empty when there is nothing to read.
-Blocks load(const std::filesystem::path&, const Version&);
-void save(const std::filesystem::path&, const Blocks&, const Version&);
+Saved merge(const Saved& newer, const Saved& older, std::size_t limit);
+// Empty when there is nothing to read.
+Saved load(const std::filesystem::path&);
+void save(const std::filesystem::path&, const Saved&);
 } // namespace LaunchOrder
 
 // Notes the order of a game's first reads. A thread of its own saves them every now and then, as
@@ -37,7 +47,7 @@ class LaunchRecorder {
     LaunchRecorder(const LaunchRecorder&) = delete;
     LaunchRecorder& operator=(const LaunchRecorder&) = delete;
     // A game starts. `older` is its order from the sessions before.
-    void begin(std::filesystem::path path, LaunchOrder::Blocks older, LaunchOrder::Version version);
+    void begin(std::filesystem::path path, LaunchOrder::Saved older, LaunchOrder::Name name);
     bool active();
     // Adds a block that the game read. Returns whether it is part of the launch.
     bool read(LaunchOrder::Key);
@@ -48,8 +58,9 @@ class LaunchRecorder {
   private:
     struct Session {
         std::filesystem::path path;
-        LaunchOrder::Blocks older, blocks;
-        LaunchOrder::Version version;
+        LaunchOrder::Saved older;
+        LaunchOrder::Blocks blocks;
+        LaunchOrder::Name name;
     };
     const std::size_t limit_;
     std::mutex mutex_;
@@ -75,7 +86,8 @@ class LaunchReplay {
         std::shared_ptr<std::atomic_bool> stop;
     };
     explicit LaunchReplay(BlockCache& cache) : cache_(cache) {}
-    // Replaces the list. Its files can be opened before or after.
+    // Replaces the list. Its files can be opened before or after. Blocks that were also in the last
+    // list keep their state.
     void start(LaunchOrder::Blocks list);
     void end();
     bool active();
