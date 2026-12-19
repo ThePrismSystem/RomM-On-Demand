@@ -38,6 +38,10 @@ std::unordered_set<std::uint64_t> s_opened;
 std::atomic<std::uint64_t> s_played_file = 0;
 StreamStats s_stats;
 Launch s_launch;
+Wait s_wait;
+
+std::mutex s_open_mutex;
+std::unordered_set<OpenFile*> s_open;
 
 std::atomic<bool> s_recording = false;
 std::mutex s_frames_mutex;
@@ -125,24 +129,34 @@ void SetPlayedFile(std::uint64_t file_id)
   s_played_file.store(file_id);
   s_stats.Reset();
   s_launch.Begin();
+  s_wait.Begin();
+}
+
+void EndGame()
+{
+  s_launch.End();
+  s_wait.End();
+}
+
+void QuitGame()
+{
+  EndGame();
+  std::lock_guard lock(s_open_mutex);
+  for (OpenFile* const file : s_open)
+    file->Close();
 }
 
 LaunchProgress LaunchNow()
 {
   romm_engine_t* const engine = s_engine.load();
   const Launch::Clock::time_point now = Launch::Clock::now();
-  LaunchProgress progress{s_launch.Now(now)};
+  LaunchProgress progress{s_launch.Now(now), 0, s_wait.Now(now)};
   if (engine && progress.state.loading)
   {
     PollStats(engine, s_played_file.load(), now);
     progress.bytes_per_second = s_stats.BytesPerSecond();
   }
   return progress;
-}
-
-void EndLaunch()
-{
-  s_launch.End();
 }
 
 romm_result_t StartTrace(const std::string& path)
@@ -237,11 +251,23 @@ OpenFile::OpenFile(romm_engine_t* engine, romm_handle_t handle, std::uint64_t fi
                    std::uint64_t size)
     : m_engine(engine), m_handle(handle), m_file_id(file_id), m_size(size)
 {
+  std::lock_guard lock(s_open_mutex);
+  s_open.insert(this);
 }
 
 OpenFile::~OpenFile()
 {
-  romm_engine_close_file(m_engine, m_handle);
+  {
+    std::lock_guard lock(s_open_mutex);
+    s_open.erase(this);
+  }
+  Close();
+}
+
+void OpenFile::Close()
+{
+  if (!m_closed.exchange(true))
+    romm_engine_close_file(m_engine, m_handle);
 }
 
 std::size_t OpenFile::Read(std::uint64_t offset, std::uint8_t* out, std::size_t size)
@@ -255,6 +281,7 @@ std::size_t OpenFile::Read(std::uint64_t offset, std::uint8_t* out, std::size_t 
   const StreamStats::Clock::time_point started = StreamStats::Clock::now();
   if (timed)
     s_stats.ReadStarted(started);
+  Wait::Read waiting(s_wait, started);
   std::optional<std::uint64_t> launch_read;
   if (s_launch.Active())
     launch_read = s_launch.ReadStarted(started);
@@ -266,12 +293,17 @@ std::size_t OpenFile::Read(std::uint64_t offset, std::uint8_t* out, std::size_t 
     std::size_t count = 0;
     const romm_result_t result =
         romm_engine_read_at(m_engine, m_handle, offset + done, out + done, size - done, &count);
+    if (result != ROMM_OK && waiting.Again(result, m_readable.load()))
+      continue;
+    if (m_closed.load())
+      break;
     if (result != ROMM_OK || count == 0)
     {
       ROMM_LOG_ERROR("RomM read of %zu bytes at %llu failed: %s", size - done,
                      static_cast<unsigned long long>(offset + done), romm_result_string(result));
       break;
     }
+    m_readable.store(true);
     done += count;
   }
 

@@ -228,11 +228,12 @@ JNIEXPORT jlongArray JNICALL Java_io_github_theprismsystem_romm_RomMNative_launc
   if (!Engine())
     return nullptr;
   const RomM::LaunchProgress progress = RomM::LaunchNow();
-  const std::array<jlong, 4> values{
+  const std::array<jlong, 5> values{
       progress.state.loading,
       std::chrono::duration_cast<std::chrono::milliseconds>(progress.state.waited).count(),
       static_cast<jlong>(progress.state.loaded_bytes),
       static_cast<jlong>(progress.bytes_per_second),
+      static_cast<jlong>(progress.wait),
   };
   const jlongArray result = env->NewLongArray(static_cast<jsize>(values.size()));
   if (result)
@@ -240,9 +241,9 @@ JNIEXPORT jlongArray JNICALL Java_io_github_theprismsystem_romm_RomMNative_launc
   return result;
 }
 
-JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_endLaunch(JNIEnv*, jclass)
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_endGame(JNIEnv*, jclass)
 {
-  RomM::EndLaunch();
+  RomM::EndGame();
 }
 
 JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_startTrace(JNIEnv* env, jclass,

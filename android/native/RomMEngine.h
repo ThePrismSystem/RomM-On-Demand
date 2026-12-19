@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +19,7 @@
 
 #include "RomMLaunch.h"
 #include "RomMStreamStats.h"
+#include "RomMWait.h"
 
 namespace RomM
 {
@@ -41,17 +43,25 @@ std::optional<std::uint64_t> ParseFileId(std::string_view path);
 std::optional<std::uint64_t> KnownSize(std::string_view path);
 
 // The catalog file of the game that is booting. The streaming stats panel shows this file. The panel
-// and the launch's progress start afresh with each call.
+// and the launch's progress start afresh with each call. From here until the game ends, reads wait
+// for a server that can't be reached.
 void SetPlayedFile(std::uint64_t file_id);
 
-// How far the booting game has loaded, and the download speed in bytes per second.
+// The game has stopped.
+void EndGame();
+// The player quits: ends every read that waits, and fails those that follow. An emulator can't
+// shut down while one of its threads waits. Call it before that, from any thread.
+void QuitGame();
+
+// How far the booting game has loaded, the download speed in bytes per second, and whether the game
+// waits for its data, also after the launch.
 struct LaunchProgress
 {
   Launch::State state;
   double bytes_per_second = 0;
+  Wait::State wait = Wait::State::None;
 };
 LaunchProgress LaunchNow();
-void EndLaunch();
 
 // Records the reads, downloads and slow frames to a file until StopTrace.
 romm_result_t StartTrace(const std::string& path);
@@ -79,7 +89,7 @@ public:
 
   std::uint64_t Size() const { return m_size; }
 
-  // Reads up to `size` bytes at `offset`, fewer at the end of the file or if the engine fails.
+  // Reads up to `size` bytes at `offset`, fewer at the end of the file or after an error.
   std::size_t Read(std::uint64_t offset, std::uint8_t* out, std::size_t size);
 
 private:
@@ -89,5 +99,10 @@ private:
   const romm_handle_t m_handle;
   const std::uint64_t m_file_id;
   const std::uint64_t m_size;
+  std::atomic<bool> m_readable{false};  // a read has worked before
+  std::atomic<bool> m_closed{false};
+
+  void Close();
+  friend void QuitGame();
 };
 }  // namespace RomM

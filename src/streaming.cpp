@@ -245,7 +245,7 @@ BlockCache::Block BlockCache::fetch_run(const Json& f, std::uint64_t b, std::uin
     std::uint8_t unused = 0;
     for (unsigned i = 0;; ++i) {
         try {
-            return once(f, b, last, bg, c, source ? *source : unused);
+            return once(f, b, last, bg, c, source ? *source : unused, i);
         } catch (const StreamError& e) {
             if (e.code != StreamCode::network || i + 1 >= attempts_)
                 throw;
@@ -295,7 +295,8 @@ void BlockCache::make_way(std::uint64_t id, std::uint64_t next, std::uint64_t la
     }
 }
 BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t limit, bool bg,
-                                   const std::atomic_bool* c, std::uint8_t& source) {
+                                   const std::atomic_bool* c, std::uint8_t& source,
+                                   unsigned attempt) {
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     if (!size || b > (size - 1) / block_size)
         return std::make_shared<const Bytes>();
@@ -480,6 +481,8 @@ BlockCache::Block BlockCache::once(const Json& f, std::uint64_t b, std::uint64_t
             auto options = options_;
             options.maximum_response_bytes = static_cast<std::size_t>(count) + 1;
             options.cancelled = [this, c] { return scheduler_.cancelled(c); };
+            options.stall_timeout_ms = static_cast<long>(silence.count()) << std::min(attempt, 2u);
+            options.new_connection = attempt != 0;
             options.received = [&](const HttpResponse& r) {
                 if (first == started) {
                     first = Trace::Clock::now();
@@ -586,7 +589,7 @@ unsigned BlockCache::storage_reads() {
     return storage_reads_;
 }
 BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::size_t size,
-                                   std::uint8_t* source) {
+                                   std::uint8_t* source, const std::atomic_bool* cancel) {
     auto total = f.at("size_bytes").get<std::uint64_t>();
     Bytes out;
     if (offset >= total)
@@ -596,7 +599,7 @@ BlockCache::Bytes BlockCache::read(const Json& f, std::uint64_t offset, std::siz
     const auto last = (offset + size - 1) / block_size;
     while (size) {
         auto first = offset / block_size;
-        auto b = fetch_run(f, first, last, false, nullptr, source);
+        auto b = fetch_run(f, first, last, false, cancel, source);
         auto pos = offset - first * block_size;
         if (pos >= b->size())
             throw StreamError(StreamCode::protocol, "Missing block bytes");

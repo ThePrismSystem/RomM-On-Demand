@@ -1,6 +1,6 @@
 #pragma once
 // A RomM server on a loopback port with one GameCube game (file 101), one PlayStation game (file
-// 102) and a PlayStation BIOS. POSIX sockets; each connection answers one request.
+// 102) and a PlayStation BIOS. POSIX sockets. It can also fail in the ways a home network does.
 #include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
@@ -24,6 +24,13 @@ class FakeRomM {
     std::atomic<std::uint64_t> hold_after{0};
     // Requests that are waiting because of a hold.
     std::atomic<unsigned> held{0};
+    // Answers more than one request per connection, as a web server does.
+    std::atomic_bool keep_alive{false};
+    // Hangs up on every request, like a server that restarts.
+    std::atomic_bool away{false};
+    // Answers file requests with 404, like a proxy whose RomM is down.
+    std::atomic_bool missing{false};
+    std::atomic<unsigned> connections{0};
     std::atomic_bool drop_firmware{false}, fail_firmware{false};
     std::atomic<unsigned> platform_requests{0}, list_requests{0}, logins{0};
     // Requests for which a server would have to check the password.
@@ -50,6 +57,10 @@ class FakeRomM {
         for (auto& c : connections_)
             c.join();
     }
+    // Never answers on the connections open now, like a network that changed underneath them.
+    void go_silent() {
+        silent_ = connections.load();
+    }
     std::string address() const {
         return "127.0.0.1:" + std::to_string(port_);
     }
@@ -61,6 +72,7 @@ class FakeRomM {
     int listener_ = -1;
     unsigned short port_ = 0;
     std::atomic_bool closed_{false};
+    std::atomic<unsigned> silent_{0};
     std::thread accepting_;
     std::list<std::thread> connections_;
 
@@ -69,11 +81,15 @@ class FakeRomM {
             auto socket = ::accept(listener_, nullptr, nullptr);
             if (socket < 0)
                 continue;
-            connections_.emplace_back([this, socket] {
-                answer(socket);
+            connections_.emplace_back([this, socket, number = ++connections] {
+                while (answer(socket, number) && keep_alive) {
+                }
                 ::close(socket);
             });
         }
+    }
+    std::string connection() const {
+        return keep_alive ? "keep-alive" : "close";
     }
     static bool send(int socket, const std::string& data) {
         for (std::size_t sent = 0; sent < data.size();) {
@@ -106,7 +122,7 @@ class FakeRomM {
                R"(,"last_modified":"2026-01-01T00:00:00"}]})";
     }
     void json(int socket, const std::string& body) {
-        send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+        send(socket, "HTTP/1.1 200 OK\r\nConnection: " + connection() + "\r\nContent-Length: " +
                          std::to_string(body.size()) + "\r\n\r\n" + body);
     }
     void content(int socket, const std::string& request) {
@@ -116,8 +132,8 @@ class FakeRomM {
         std::string body;
         for (auto i = start; i <= end; ++i)
             body += at(i);
-        send(socket, "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nETag: \"v1\"\r\n"
-                     "Content-Range: bytes " + std::to_string(start) + "-" + std::to_string(end) +
+        send(socket, "HTTP/1.1 206 Partial Content\r\nConnection: " + connection() +
+                         "\r\nETag: \"v1\"\r\nContent-Range: bytes " + std::to_string(start) + "-" + std::to_string(end) +
                          "/" + std::to_string(file_size) + "\r\nContent-Length: " +
                          std::to_string(body.size()) + "\r\n\r\n");
         auto first = std::min<std::size_t>(body.size(), hold_content ? hold_after.load() : body.size());
@@ -126,18 +142,23 @@ class FakeRomM {
             wait(hold_content);
         send(socket, body.substr(first));
     }
-    void answer(int socket) {
+    // Returns false when the client is gone or should be.
+    bool answer(int socket, unsigned number) {
         std::string request;
         char buffer[4096];
         // A TLS handshake doesn't start with a method: hang up, so the engine tries plain HTTP.
         while (request.find("\r\n\r\n") == std::string::npos) {
             auto n = ::recv(socket, buffer, sizeof buffer, 0);
             if (n <= 0)
-                return;
+                return false;
             request.append(buffer, static_cast<std::size_t>(n));
             if (request[0] != 'G' && request[0] != 'P')
-                return;
+                return false;
         }
+        if (away)
+            return false;
+        while (number <= silent_ && !closed_)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         auto target = request.find(' ') + 1;
         auto path = request.substr(target, request.find(' ', target) - target);
         if (path == "/api/login" && request[0] == 'P') {
@@ -145,7 +166,7 @@ class FakeRomM {
             send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n"
                          "Set-Cookie: romm_csrftoken=c; path=/\r\n"
                          "Set-Cookie: romm_session=s1; path=/\r\n\r\nnull");
-            return;
+            return false;
         }
         if (request.find("\r\nCookie: romm_session=s1\r\n") == std::string::npos)
             ++password_checks;
@@ -153,11 +174,14 @@ class FakeRomM {
             ++platform_requests;
             json(socket, R"([{"id":7,"slug":"ngc","fs_slug":"gc"},{"id":9,"slug":"psx","fs_slug":"psx"}])");
         } else if (path.rfind("/api/firmware", 0) == 0) {
-            if (fail_firmware)
+            if (fail_firmware) {
                 send(socket, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n"
                              "Content-Length: 0\r\n\r\n");
-            else if (!drop_firmware)
-                json(socket, R"([{"id":1,"platform_id":9,"file_name":"scph.bin","file_path":"bios/psx",)"
+                return false;
+            }
+            if (drop_firmware)
+                return false;
+            json(socket, R"([{"id":1,"platform_id":9,"file_name":"scph.bin","file_path":"bios/psx",)"
                              R"("full_path":"bios/psx/scph.bin","file_size_bytes":4}])");
         } else if (path.rfind("/api/roms?", 0) == 0) {
             ++list_requests;
@@ -171,10 +195,12 @@ class FakeRomM {
                 items += (total++ ? "," : "") + rom(r.first, r.second, r.second == 7 ? "gc" : "psx");
             }
             json(socket, R"({"total":)" + std::to_string(total) + R"(,"items":[)" + items + "]}");
-        } else if (path.find("/files/content/") != std::string::npos) {
+        } else if (!missing && path.find("/files/content/") != std::string::npos) {
             content(socket, request);
         } else {
             send(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            return false;
         }
+        return true;
     }
 };

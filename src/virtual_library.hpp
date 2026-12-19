@@ -9,10 +9,11 @@ struct InvalidHandle : std::runtime_error {
 class VirtualLibrary {
     using Json = BlockCache::Json;
     struct Handle {
-        uint64_t id;
+        uint64_t id = 0;
         std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();
         uint64_t reads = 0;
         std::set<uint64_t> blocks;
+        std::shared_ptr<std::atomic_bool> closed = std::make_shared<std::atomic_bool>(false);
     };
     BlockCache& cache_;
     ProgressiveDownloader& downloader_;
@@ -41,7 +42,9 @@ class VirtualLibrary {
             h = next_++;
         }
         cache_.attach(files_.at(id));
-        handles_.emplace(h, Handle{id, std::chrono::steady_clock::now(), 0, {}});
+        Handle handle;
+        handle.id = id;
+        handles_.emplace(h, std::move(handle));
         ++active_[id];
         if (id == played_)
             download_locked(id);
@@ -107,18 +110,20 @@ class VirtualLibrary {
     };
     BlockCache::Bytes read_at(uint64_t h, uint64_t offset, size_t size, ReadInfo* info = nullptr) {
         Json file;
+        std::shared_ptr<std::atomic_bool> closed;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto i = handles_.find(h);
             if (i == handles_.end())
                 throw InvalidHandle();
             file = files_.at(i->second.id);
+            closed = i->second.closed;
         }
         if (info) {
             info->file = file.at("file_id").get<uint64_t>();
             info->file_size = file.at("size_bytes").get<uint64_t>();
         }
-        auto data = cache_.read(file, offset, size, info ? &info->source : nullptr);
+        auto data = cache_.read(file, offset, size, info ? &info->source : nullptr, closed.get());
         if (data.empty())
             return data;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -151,6 +156,7 @@ class VirtualLibrary {
         if (i == handles_.end())
             throw InvalidHandle();
         auto id = i->second.id;
+        *i->second.closed = true; // ends a read that waits for the server
         handles_.erase(i);
         if (--active_.at(id) == 0) {
             active_.erase(id);

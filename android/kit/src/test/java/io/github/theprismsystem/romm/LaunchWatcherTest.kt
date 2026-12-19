@@ -37,6 +37,30 @@ class LaunchWatcherTest {
     }
 
     @Test
+    fun aSlowReadIsOnlyReportedWhileLoadingWhenNothingArrives() = runTest {
+        val watcher = newWatcher()
+        native = LaunchSample(true, waitedMs = 4000, loadedBytes = 5 * MB, bytesPerSecond = 2 * MB, StreamWait.SLOW)
+        watcher.begin("romm://7/a", 7)
+        runCurrent()
+        assertEquals(StreamWait.NONE, watcher.wait.value)
+        native = native?.copy(bytesPerSecond = 0)
+        advanceTimeBy(POLL_MS + 1)
+        assertEquals(StreamWait.SLOW, watcher.wait.value)
+        native = native?.copy(loading = false, bytesPerSecond = 2 * MB)
+        advanceTimeBy(POLL_MS + 1)
+        assertEquals(StreamWait.SLOW, watcher.wait.value)
+    }
+
+    @Test
+    fun aLostConnectionIsReportedWhateverStillArrives() = runTest {
+        val watcher = newWatcher()
+        native = LaunchSample(true, waitedMs = 4000, loadedBytes = 5 * MB, bytesPerSecond = 2 * MB, StreamWait.UNREACHABLE)
+        watcher.begin("romm://7/a", 7)
+        runCurrent()
+        assertEquals(StreamWait.UNREACHABLE, watcher.wait.value)
+    }
+
+    @Test
     fun comparesWithTheLaunchBefore() = runTest {
         sizes[7] = 20 * MB
         val watcher = newWatcher()
@@ -90,6 +114,51 @@ class LaunchWatcherTest {
         advanceTimeBy(10 * POLL_MS)
         assertNull(watcher.progress.value)
         assertTrue(sizes.isEmpty())
+    }
+
+    @Test
+    fun tellsWhenTheGameWaitsForItsData() = runTest {
+        val watcher = newWatcher()
+        val playing = LaunchSample(loading = false, waitedMs = 0, loadedBytes = MB, bytesPerSecond = 0)
+        native = playing
+        watcher.begin("romm://7/a", 7)
+        runCurrent()
+        assertEquals(StreamWait.NONE, watcher.wait.value)
+        native = playing.copy(wait = StreamWait.UNREACHABLE)
+        advanceTimeBy(POLL_MS + 1)
+        assertEquals(StreamWait.UNREACHABLE, watcher.wait.value)
+        native = playing
+        advanceTimeBy(POLL_MS + 1)
+        assertEquals(StreamWait.NONE, watcher.wait.value)
+    }
+
+    @Test
+    fun noGameWaitsAfterItsEnd() = runTest {
+        val watcher = newWatcher()
+        native = LaunchSample(false, 0, MB, 0, StreamWait.SLOW)
+        watcher.begin("romm://7/a", 7)
+        runCurrent()
+        assertEquals(StreamWait.SLOW, watcher.wait.value)
+        watcher.end("romm://7/a")
+        advanceTimeBy(10 * POLL_MS)
+        assertEquals(StreamWait.NONE, watcher.wait.value)
+    }
+
+    @Test
+    fun theSizeIsSavedOnce() = runTest {
+        val watcher = newWatcher()
+        native = LaunchSample(loading = false, waitedMs = 0, loadedBytes = 5 * MB, bytesPerSecond = 0)
+        watcher.begin("romm://7/a", 7)
+        runCurrent()
+        sizes.clear()
+        advanceTimeBy(10 * POLL_MS)
+        assertTrue(sizes.isEmpty())
+    }
+
+    @Test
+    fun readsTheNativeValues() {
+        assertEquals(LaunchSample(true, 2, 3, 4, StreamWait.SLOW), LaunchSample.of(longArrayOf(1, 2, 3, 4, 1)))
+        assertEquals(StreamWait.UNREACHABLE, LaunchSample.of(longArrayOf(0, 0, 0, 0, 2)).wait)
     }
 
     @Test

@@ -201,13 +201,19 @@ if(ROMM_BUILD_TESTS)
         android/native/RomMEngine.cpp
         android/native/RomMLaunch.cpp
         android/native/RomMStreamStats.cpp
+        android/native/RomMWait.cpp
         android/native/tests/RomMEngineTest.cpp
         android/native/tests/RomMFrameTimerTest.cpp
         android/native/tests/RomMLaunchTest.cpp
         android/native/tests/RomMStreamStatsTest.cpp
+        android/native/tests/RomMWaitTest.cpp
     )
 
-    target_include_directories(romm_kit_native_tests PRIVATE android/native)
+    if(UNIX)
+        target_sources(romm_kit_native_tests PRIVATE android/native/tests/RomMOutageTest.cpp)
+    endif()
+
+    target_include_directories(romm_kit_native_tests PRIVATE android/native tests)
 
     target_link_libraries(
         romm_kit_native_tests PRIVATE

@@ -102,7 +102,8 @@ class BlockCache {
     }
     // The game's reads that are waiting for storage.
     unsigned storage_reads();
-    Bytes read(const Json&, std::uint64_t offset, std::size_t size, std::uint8_t* source = nullptr);
+    Bytes read(const Json&, std::uint64_t offset, std::size_t size, std::uint8_t* source = nullptr,
+               const std::atomic_bool* cancel = nullptr);
     bool verify(const Json&);
     // Whether a block is in RAM or in the storage cache.
     bool contains(Key);
@@ -120,6 +121,9 @@ class BlockCache {
     // The longest that one background request makes way for the game. Its connection times out
     // after a minute.
     std::chrono::milliseconds max_hold{10000};
+    // Without data for this long, a request is tried again on a new connection. Each further
+    // attempt waits twice as long, for servers whose drive has to start up first.
+    std::chrono::milliseconds silence{10000};
 
   private:
     RomMApi& api_;
@@ -170,7 +174,7 @@ class BlockCache {
     // Adds a block to RAM, evicting the least recently used blocks to make room.
     void insert_locked(Key, Block);
     Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*,
-               std::uint8_t& source);
+               std::uint8_t& source, unsigned attempt);
     // Called between the pieces of a background request that still has blocks `next` to `last` to
     // come. Waits while other data that the game waits for arrives, and adds that time to `held`.
     void make_way(std::uint64_t id, std::uint64_t next, std::uint64_t last, const std::atomic_bool*,

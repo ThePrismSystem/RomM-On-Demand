@@ -168,6 +168,30 @@ TEST_F(ConnectedEngine, LeavesMemoryForOtherApps) {
     ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
 }
 #endif
+TEST_F(ConnectedEngine, ClosingAFileEndsTheReadThatWaitsForIt) {
+    open();
+    romm_handle_t file = 0, other = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    ASSERT_EQ(romm_engine_open_file(engine, 102, &other), ROMM_OK);
+    server.hold_content = true;
+    auto read = [&](romm_handle_t h) {
+        return std::async(std::launch::async, [this, h] {
+            char byte = 0;
+            std::size_t count = 0;
+            return romm_engine_read_at(engine, h, 0, &byte, 1, &count);
+        });
+    };
+    auto closed = read(file), kept = read(other);
+    while (!server.held)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+    ASSERT_EQ(closed.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(closed.get(), ROMM_ERROR_CANCELLED);
+    EXPECT_EQ(kept.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    server.hold_content = false;
+    EXPECT_EQ(kept.get(), ROMM_OK);
+    EXPECT_EQ(romm_engine_close_file(engine, other), ROMM_OK);
+}
 TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
     open();
     ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);
