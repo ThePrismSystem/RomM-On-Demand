@@ -595,9 +595,10 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
                 staged.initialize();
                 const auto platforms = e->api->get_platforms();
                 auto filter = platform_filter(e->platforms, platforms);
+                const Catalog current(e->catalog_path);
                 synchronize_catalog(staged, *e->api,
                                     e->settings["catalog"]["page_size"].get<uint64_t>(),
-                                    filter.ids, platforms);
+                                    filter.ids, platforms, &current);
                 e->staged_platforms = std::move(filter.visible);
             } catch (...) {
                 std::error_code ec;

@@ -10,6 +10,7 @@
 #include <ctime>
 #include <sstream>
 #include <iomanip>
+#include <optional>
 namespace romm {
 using Json = Catalog::Json;
 std::string catalog_identity(const RomMApi& api) {
@@ -142,26 +143,37 @@ static std::string firmware_path(const std::string& platform,
     return result;
 }
 
-// The server's firmware, or none when it can't list it, so that the games still sync. Losing the
-// connection is different: the sync fails then, and keeps what is stored.
-static Json list_firmware(const RomMApi& api) {
+// The server's firmware, or nothing when it answers with an error or something other than a list.
+// The games still sync then, and the stored firmware stays. A lost connection fails the whole sync,
+// which leaves the stored catalog as it is.
+static std::optional<Json> list_firmware(const RomMApi& api) {
     try {
         return api.get_firmware();
     } catch (const HttpStatusError&) {
-        return Json::array();
+        return std::nullopt;
     } catch (const HttpProtocolError&) {
-        return Json::array();
+        return std::nullopt;
     }
 }
 
 static Json discover_firmware(const RomMApi& api, const PlatformIds& platform_ids,
-                              Json platforms) {
+                              Json platforms, const Catalog& stored) {
     auto result = Json::array();
 
     if (platform_ids && platform_ids->empty())
         return result;
 
-    const auto firmware = list_firmware(api);
+    const auto listed = list_firmware(api);
+
+    if (!listed) {
+        for (auto& file : stored.list_firmware())
+            if (!platform_ids || std::count(platform_ids->begin(), platform_ids->end(),
+                                            file.at("platform_id").get<std::uint64_t>()))
+                result.push_back(std::move(file));
+        return result;
+    }
+
+    const auto& firmware = *listed;
 
     if (firmware.empty())
         return result;
@@ -240,7 +252,8 @@ bool holds_platforms(const Catalog& catalog, const PlatformIds& platform_ids) {
 }
 
 Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uint64_t page_size,
-                                  const PlatformIds& platform_ids, Json platforms) {
+                                  const PlatformIds& platform_ids, Json platforms,
+                                  const Catalog* stored) {
     auto identity = catalog_identity(api);
     auto old = catalog.get_info("identity");
     if (old && *old != identity)
@@ -302,7 +315,8 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                                  {"chd_sha1_hash", optional(f, "chd_sha1_hash")}});
             }
         });
-    const auto firmware = discover_firmware(api, platform_ids, std::move(platforms));
+    const auto firmware = discover_firmware(api, platform_ids, std::move(platforms),
+                                            stored ? *stored : catalog);
     auto now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32

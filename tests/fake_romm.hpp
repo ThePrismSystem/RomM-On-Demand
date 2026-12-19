@@ -24,7 +24,7 @@ class FakeRomM {
     std::atomic<std::uint64_t> hold_after{0};
     // Requests that are waiting because of a hold.
     std::atomic<unsigned> held{0};
-    std::atomic_bool drop_firmware{false};
+    std::atomic_bool drop_firmware{false}, fail_firmware{false};
     std::atomic<unsigned> platform_requests{0}, list_requests{0}, logins{0};
     // Requests for which a server would have to check the password.
     std::atomic<unsigned> password_checks{0};
@@ -153,7 +153,10 @@ class FakeRomM {
             ++platform_requests;
             json(socket, R"([{"id":7,"slug":"ngc","fs_slug":"gc"},{"id":9,"slug":"psx","fs_slug":"psx"}])");
         } else if (path.rfind("/api/firmware", 0) == 0) {
-            if (!drop_firmware)
+            if (fail_firmware)
+                send(socket, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n"
+                             "Content-Length: 0\r\n\r\n");
+            else if (!drop_firmware)
                 json(socket, R"([{"id":1,"platform_id":9,"file_name":"scph.bin","file_path":"bios/psx",)"
                              R"("full_path":"bios/psx/scph.bin","file_size_bytes":4}])");
         } else if (path.rfind("/api/roms?", 0) == 0) {

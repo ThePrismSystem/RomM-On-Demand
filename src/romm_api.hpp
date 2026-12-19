@@ -5,8 +5,10 @@
 
 #include <cstdint>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -25,9 +27,14 @@ class RomMApi {
     // Checks the credentials by requesting the platform list, and returns it.
     Json authenticate() const;
     // Starts a login session for the requests that follow. RomM takes about 200 ms to check a
-    // password, and does so for every request without a session. Not an error when it fails: the
-    // password goes along with every request.
-    void log_in() const;
+    // password, and does so for every request without a session. A failed login is no error, since
+    // every request also carries the password. Throws HttpCancelled when it is cancelled.
+    void log_in() const {
+        log_in([this] { return cancelled(); });
+    }
+    // The wait after a failed login before a request tries again. A login that the server rejects
+    // isn't tried again.
+    std::chrono::milliseconds login_retry{60000};
     void cancel() noexcept {
         cancelled_.store(true);
     }
@@ -60,6 +67,7 @@ class RomMApi {
   private:
     Json get_json(const std::string& endpoint,
                   bool optional_resource = false) const;
+    void log_in(const std::function<bool()>& is_cancelled) const;
     // Sends a request with the login session, if there is one.
     HttpResponse send(const std::string& url, std::map<std::string, std::string> headers,
                       const HttpOptions& options) const;
@@ -71,8 +79,9 @@ class RomMApi {
     bool allow_http_{false};
     std::atomic_bool cancelled_{false};
     mutable std::mutex session_mutex_;
-    mutable std::string session_;        // the cookie to send
-    mutable bool session_lost_ = false; // the server no longer knows the session
+    mutable std::string session_; // the cookie to send
+    // When a request may log in again, if at all.
+    mutable std::optional<std::chrono::steady_clock::time_point> login_due_;
 };
 
 } // namespace romm

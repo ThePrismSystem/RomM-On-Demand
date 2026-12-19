@@ -131,26 +131,37 @@ RomMApi::Json RomMApi::authenticate() const {
     return platforms;
 }
 
-void RomMApi::log_in() const {
+void RomMApi::log_in(const std::function<bool()>& is_cancelled) const {
     HttpOptions options{};
     options.connect_timeout_ms = 5000;
     options.transfer_timeout_ms = 10000;
     options.allow_http = allow_http_;
     options.post = true;
-    options.cancelled = [this] { return cancelled(); };
+    options.cancelled = is_cancelled;
 
+    using Clock = std::chrono::steady_clock;
     std::string session;
+    bool rejected = false;
     try {
         const auto url = server_ + "/api/login";
         const auto response = transport_ ? transport_(url, {}, options) : http_.get(url, {}, options);
         if (response.status == 200)
             session = session_cookie(response).value_or("");
+        // RomM would reject the password again, and it logs every failed login.
+        rejected = response.status == 401 || response.status == 403;
+    } catch (const HttpCancelled&) {
+        std::lock_guard<std::mutex> lock(session_mutex_);
+        login_due_ = Clock::now();
+        throw;
     } catch (const HttpError&) {
         // The requests that follow send the password, and report what is wrong.
     }
 
     std::lock_guard<std::mutex> lock(session_mutex_);
     session_ = std::move(session);
+    login_due_.reset();
+    if (session_.empty() && !rejected)
+        login_due_ = Clock::now() + login_retry;
 }
 
 HttpResponse RomMApi::send(const std::string& url, std::map<std::string, std::string> headers,
@@ -159,12 +170,14 @@ HttpResponse RomMApi::send(const std::string& url, std::map<std::string, std::st
     bool renew;
     {
         std::lock_guard<std::mutex> lock(session_mutex_);
-        // One request logs in again, the others don't wait for it.
-        renew = std::exchange(session_lost_, false);
+        // One request logs in again, the others go on without waiting for it.
+        renew = login_due_ && std::chrono::steady_clock::now() >= *login_due_;
+        if (renew)
+            login_due_.reset();
         session = session_;
     }
     if (renew) {
-        log_in();
+        log_in(options.cancelled);
         std::lock_guard<std::mutex> lock(session_mutex_);
         session = session_;
     }
@@ -177,7 +190,7 @@ HttpResponse RomMApi::send(const std::string& url, std::map<std::string, std::st
         std::lock_guard<std::mutex> lock(session_mutex_);
         if (session_ == session) {
             session_.clear();
-            session_lost_ = true;
+            login_due_ = std::chrono::steady_clock::now();
         }
     }
     return response;
