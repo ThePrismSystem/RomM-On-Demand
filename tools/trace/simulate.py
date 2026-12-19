@@ -37,7 +37,11 @@ class Settings:
     load_stored: bool = True  # move stored blocks to RAM ahead of the reads
     cold: bool = False  # nothing stored at the start
     learned: Optional[rmtr.Trace] = None  # an earlier session whose first reads are fetched first
+    yields: bool = False  # the background downloads pause while the game waits for something else
+    ramp: int = 0  # blocks to read ahead after a jump, doubled while the game reads on; 0: always all
+    parallel: int = 1  # requests at once for one large read of the game
     first_byte: float = .06
+    first_byte_load: float = 0.0  # added for each other transfer under way
     rate: float = 16e6
     drive_fixed: float = .0065  # per block, plus its size at drive_rate
     drive_rate: float = 79e6
@@ -97,7 +101,8 @@ class _Simulator:
         self.disk_room = s.disk // s.block
         self.run = max(1, min(s.run, s.ram) // s.block)
         self.window = min(s.window, self.room - 1, int(self.room * s.window_share)) if s.read_ahead else 0
-        self.link, self.link_time, self.link_version = [], 0.0, 0
+        self.link, self.running, self.link_time, self.link_version = [], [], 0.0, 0
+        self.streams = defaultdict(list)  # file -> [last block, blocks to read ahead], the latest first
         self.active, self.queue, self.working = 0, [], 0  # the game's requests, and busy workers
         self.drive_active, self.game_reads = 0, 0
         self.jobs, self.turn = {}, 0  # file -> the block ranges still to download, in order
@@ -199,17 +204,26 @@ class _Simulator:
                 self.ram.move_to_end(key)
                 t.block += 1
             elif key in self.pending:
+                self._transfer()
                 self.pending[key].append(t)
+                self._plan()
                 return
             elif key in self.disk:
                 self.pending[key] = [t]
                 self._read_drive(key, True)
                 return
             else:
-                last = t.block
-                while last < min(t.last, t.block + self.run - 1) and not self._has(file, last + 1):
-                    last += 1
-                self._request(_Request(file, t.block, last))
+                first = t.block
+                for _ in range(self.s.parallel):
+                    while first <= t.last and self._has(file, first):
+                        first += 1
+                    if first > t.last:
+                        break
+                    last = first
+                    while last < min(t.last, first + self.run - 1) and not self._has(file, last + 1):
+                        last += 1
+                    self._request(_Request(file, first, last))
+                    first = last + 1
                 self.pending[key].append(t)
                 return
         self.waits.append(self.now - t.began + self.s.ram_cost)
@@ -275,16 +289,16 @@ class _Simulator:
     # ---- the background download
     def _start_job(self, file):
         total = self._last(file) + 1
-        learned = [list(r) for r in self.learned[file]]
+        learned = self.learned[file]
         if self.sizes[file] <= max(self.s.ram, self.s.disk):
             n = min(self.s.buffer, total)
             tail = max(n, total - n)
-            self.jobs[file] = learned + [[0, n], [tail, total], [n, tail]]
+            self.jobs[file] = [[0, n], [tail, total], [n, tail]]
         else:
-            self.jobs[file] = learned + [[1, 1 + self.window]]
+            self.jobs[file] = [[1, 1 + self._ahead(file, 0)]]
         if self.s.load_stored and self.disk and self.window:
             self.latest = file
-            self.loading[file] = {"last": 0, "ahead": learned + [[1, min(total, 1 + self.window)]], "rest": [[0, total]]}
+            self.loading[file] = {"last": 0, "ahead": [list(r) for r in learned] + [[1, min(total, 1 + self.window)]], "rest": [[0, total]]}
             self._load()
         self._download()
 
@@ -293,7 +307,7 @@ class _Simulator:
             return
         total, after = self._last(file) + 1, last + 1
         if self.sizes[file] > max(self.s.ram, self.s.disk):
-            self.jobs[file] = [[after, min(total, after + self.window)]]
+            self.jobs[file] = [[after, min(total, after + self._ahead(file, last))]]
         elif (after < total and (file, after) not in self.claimed and (file, after) not in self.ram
               and (file, after) not in self.disk and self._front(file) != after):
             self.jobs[file] = [[after, total], [0, after]]
@@ -304,17 +318,36 @@ class _Simulator:
             self._load()
         self._download()
 
-    def _front(self, file):
-        """The next block to download, after dropping what is there or claimed."""
-        ranges = self.jobs[file]
-        while ranges:
-            r = ranges[0]
-            while r[0] < r[1] and ((file, r[0]) in self.ram or (file, r[0]) in self.disk or (file, r[0]) in self.claimed):
-                r[0] += 1
-            if r[0] < r[1]:
-                return r[0]
-            ranges.pop(0)
+    def _ahead(self, file, last):
+        """How many blocks to read ahead of a read that ended in this block."""
+        if not self.s.ramp:
+            return self.window
+        streams = self.streams[file]
+        size = min(self.s.ramp, self.window)
+        for stream in streams:
+            if stream[0] <= last <= stream[0] + stream[1] + 1:
+                size = stream[1] if last == stream[0] else min(self.window, stream[1] * 2)
+                streams.remove(stream)
+                break
+        streams.insert(0, [last, size])
+        del streams[8:]
+        return size
+
+    def _next(self, file):
+        """The next range to download, after dropping what is there or claimed; a learned order first."""
+        for ranges in (self.learned[file], self.jobs[file]):
+            while ranges:
+                r = ranges[0]
+                while r[0] < r[1] and ((file, r[0]) in self.ram or (file, r[0]) in self.disk or (file, r[0]) in self.claimed):
+                    r[0] += 1
+                if r[0] < r[1]:
+                    return r
+                ranges.pop(0)
         return None
+
+    def _front(self, file):
+        r = self._next(file)
+        return r[0] if r else None
 
     def _download(self):
         while self.working < self.s.workers:
@@ -323,7 +356,7 @@ class _Simulator:
                 return
             file = next((f for f in files if f > self.turn), files[0])
             self.turn = file
-            r = self.jobs[file][0]
+            r = self._next(file)
             first = last = r[0]
             while last + 1 < r[1] and last - first + 1 < self.run and (file, last + 1) not in self.claimed:
                 last += 1
@@ -361,9 +394,11 @@ class _Simulator:
             self._send(request)
 
     def _send(self, request):
+        self._transfer()
         self.active += not request.worker
         self.requests += 1
-        self._at(self.now + self.s.first_byte, self._answered, request)
+        self._plan()
+        self._at(self.now + self.s.first_byte + self.s.first_byte_load * len(self.running), self._answered, request)
 
     def _size(self, file, block):
         return min(self.s.block, self.sizes[file] - block * self.s.block)
@@ -375,23 +410,33 @@ class _Simulator:
         self._plan()
 
     def _transfer(self):
-        if self.link:
-            each = (self.now - self.link_time) * self.s.rate / len(self.link)
-            for request in self.link:
+        if self.running:
+            each = (self.now - self.link_time) * self.s.rate / len(self.running)
+            for request in self.running:
                 request.left -= each
         self.link_time = self.now
 
     def _plan(self):
         self.link_version += 1
-        if self.link:
-            left = max(0.0, min(r.left for r in self.link))
-            self._at(self.now + left * len(self.link) / self.s.rate, self._progress, self.link_version)
+        self.running = self.link
+        if self.s.yields:
+            wanted = [r for r in self.link if self._wanted(r)]
+            if wanted or self.active:
+                self.running = wanted
+        if self.running:
+            left = max(0.0, min(r.left for r in self.running))
+            self._at(self.now + left * len(self.running) / self.s.rate, self._progress, self.link_version)
+
+    def _wanted(self, request):
+        """Whether the game waits for something in this request."""
+        return not request.worker or any(isinstance(w, _Thread) for b in range(request.block, request.last + 1)
+                                         for w in self.pending.get((request.file, b), ()))
 
     def _progress(self, version):
         if version != self.link_version:
             return
         self._transfer()
-        for request in [r for r in self.link if r.left < 1]:
+        for request in [r for r in self.running if r.left < 1]:
             key = request.file, request.block
             self.bytes += self._size(*key)
             if self.disk_room:
@@ -433,7 +478,13 @@ def estimate(trace):
     out = {}
     requests = [r for r in trace.of(rmtr.REQUEST) if not r.detail & rmtr.FAILED]
     if requests:
-        out["first_byte"] = quantile([r.first for r in requests], .5)
+        transfers = [(r.start + r.first, r.start + r.duration) for r in requests]
+        others = [sum(a < r.start + r.first and r.start < b for a, b in transfers) for r in requests]
+        alone = [r.first for r, n in zip(requests, others) if n == 0]
+        shared = [(r.first, n) for r, n in zip(requests, others) if n]
+        out["first_byte"] = quantile(alone or [r.first for r in requests], .5)
+        if alone and shared:
+            out["first_byte_load"] = max(0.0, quantile([(first - out["first_byte"]) / n for first, n in shared], .5))
         busy, end = 0.0, 0.0
         for a, b in sorted((r.start + r.first, r.start + r.duration) for r in requests):
             busy += max(0.0, b - max(a, end))
@@ -483,6 +534,11 @@ def variants(base, trace):
     for workers in (2, 4, 8):
         if workers != base.workers:
             yield f"{workers} background downloads", replace(base, workers=workers)
+    yield "downloads pause while the game waits", replace(base, yields=True)
+    yield "large reads in 4 requests at once", replace(base, parallel=4)
+    yield "read ahead 4 blocks after a jump", replace(base, ramp=4)
+    yield "these three together", replace(base, yields=True, parallel=4, ramp=4)
+    yield "these three and a learned order", replace(base, cold=True, yields=True, parallel=4, ramp=4, learned=trace)
     yield "200 ms more to the first byte", replace(base, first_byte=base.first_byte + .2)
 
 
