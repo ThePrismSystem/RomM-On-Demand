@@ -151,6 +151,23 @@ TEST_F(ConnectedEngine, AppliesSettingsAtOnce) {
     ASSERT_EQ(romm_engine_reset_settings(engine), ROMM_OK);
     EXPECT_TRUE(has(stats(101), R"("max_cached_bytes":2147483648)")) << stats(101);
 }
+#ifdef __linux__
+TEST_F(ConnectedEngine, LeavesMemoryForOtherApps) {
+    open();
+    // More than any machine has, so the cache goes down to its minimum.
+    ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"memory_reserve_mib":1000000000}})"),
+              ROMM_OK);
+    char byte = 0;
+    std::size_t count = 0;
+    romm_handle_t file = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &file), ROMM_OK);
+    EXPECT_EQ(romm_engine_read_at(engine, file, 0, &byte, 1, &count), ROMM_OK);
+    for (int i = 0; i < 2000 && !has(stats(101), R"("max_cached_bytes":134217728)"); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_TRUE(has(stats(101), R"("max_cached_bytes":134217728)")) << stats(101);
+    ASSERT_EQ(romm_engine_close_file(engine, file), ROMM_OK);
+}
+#endif
 TEST_F(ConnectedEngine, KeepsRunningWhenSettingsCannotBeSaved) {
     open();
     ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);

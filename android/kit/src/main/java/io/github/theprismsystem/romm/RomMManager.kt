@@ -2,6 +2,7 @@
 
 package io.github.theprismsystem.romm
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.TrafficStats
 import android.os.Process
@@ -402,10 +403,17 @@ object RomMManager {
             prefs.storageCacheGb,
             CacheSettings.storageDir(prefs.storageLocation, locations),
             host.engineTuningJson,
+            CacheSettings.memoryReserveMib(deviceMemory()),
         )
         val result = RomMNative.setSettings(settings)
         if (result != RomMNative.OK) Log.w(TAG, "Settings not applied: ${RomMNative.resultString(result)}")
         return result
+    }
+
+    private fun deviceMemory(): Long {
+        val info = ActivityManager.MemoryInfo()
+        appContext.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        return info.totalMem
     }
 
     private fun refreshListing() {

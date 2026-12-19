@@ -231,6 +231,8 @@ Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalo
         api, *out.scheduler, block_size_bytes(settings), mib(s, "max_size_mib"),
         s.at("retry_attempts").get<unsigned>(), s.at("retry_delay").get<double>(), options,
         out.disk.get(), &trace);
+    if (const auto reserve = mib(s, "memory_reserve_mib"))
+        out.cache->keep_free(reserve);
     auto& a = s.at("read_ahead");
     ROMM_CONNECT_STAGE("Create progressive downloader");
     out.downloader = std::make_unique<ProgressiveDownloader>(

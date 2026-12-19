@@ -22,7 +22,9 @@ class ProgressiveDownloader {
     std::map<uint64_t, std::pair<BlockCache::Json, uint64_t>> restart_;
     std::vector<std::thread> workers_;
     bool closed_ = false;
-    size_t buffer_, window_;
+    size_t buffer_, maximum_;
+    double fraction_;
+    bool ahead_;
     uint64_t cursor_ = 0;
     bool have_cursor_ = false;
     std::unique_ptr<StoredBlockLoader> loader_;
@@ -71,9 +73,9 @@ class ProgressiveDownloader {
         j.queue.clear();
         auto id = j.file.at("file_id").get<uint64_t>();
         auto total = 1 + (j.file.at("size_bytes").get<uint64_t>() - 1) / cache_.block_size;
-        if (last >= total - 1)
+        if (!ahead_ || last >= total - 1)
             return;
-        auto count = std::min<uint64_t>(window_, total - last - 1);
+        auto count = std::min<uint64_t>(cache_.ahead_blocks(maximum_, fraction_), total - last - 1);
         for (uint64_t i = 0; i < count; ++i) {
             auto b = last + 1 + i;
             if (!j.inflight.count(b) && !cache_.contains({id, b}))
@@ -195,14 +197,11 @@ class ProgressiveDownloader {
   public:
     explicit ProgressiveDownloader(BlockCache& cache, size_t buffer = 8, unsigned workers = 2,
                           bool ahead = true, size_t maximum = 64, double fraction = .25)
-        : cache_(cache), buffer_(buffer), window_(0) {
+        : cache_(cache), buffer_(buffer), maximum_(maximum), fraction_(fraction), ahead_(ahead) {
         if (!workers || !maximum || !(fraction > 0 && fraction <= 1))
             throw std::invalid_argument("Invalid progressive settings");
-        auto capacity = cache.max_size / cache.block_size;
-        if (ahead)
-            window_ = std::min({maximum, capacity - 1, static_cast<size_t>(capacity * fraction)});
         try {
-            loader_ = std::make_unique<StoredBlockLoader>(cache, window_);
+            loader_ = std::make_unique<StoredBlockLoader>(cache, ahead ? maximum : 0, fraction);
             for (unsigned i = 0; i < workers; ++i)
                 workers_.emplace_back([this] { worker(); });
         } catch (...) {
@@ -240,7 +239,7 @@ class ProgressiveDownloader {
                 follow(*i->second, last);
             return;
         }
-        if (!window_)
+        if (!ahead_)
             return;
         auto i = jobs_.find(id);
         if (i == jobs_.end())

@@ -226,6 +226,21 @@ TEST_F(SettingsPersistence, FailedReplacementCleansTemporaryFile) {
     EXPECT_EQ(count, 1u);
 }
 
+TEST_F(SettingsPersistence, WritesTheMemoryReserveOnlyWhenUsed) {
+    SettingsStore store(directory / "config.json");
+    store.save({{"cache", {{"memory_reserve_mib", 0}}}});
+    std::ifstream saved(directory / "config.json");
+    EXPECT_FALSE(romm::Settings::parse(saved)["cache"].contains("memory_reserve_mib"));
+    store.save({{"cache", {{"memory_reserve_mib", 3000}}}});
+    EXPECT_EQ(store.load()["cache"]["memory_reserve_mib"], 3000);
+}
+
+TEST(SettingsValidation, LeavesMemoryAloneByDefault) {
+    EXPECT_EQ(default_settings()["cache"]["memory_reserve_mib"], 0);
+    EXPECT_THROW(normalize_settings({{"cache", {{"memory_reserve_mib", -1}}}}),
+                 std::invalid_argument);
+}
+
 TEST(SettingsValidation, StorageCacheDefaults) {
     EXPECT_EQ(default_settings()["cache"]["disk"],
               (romm::Settings{{"path", ""}, {"max_size_mib", 4096}}));

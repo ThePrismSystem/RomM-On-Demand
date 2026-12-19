@@ -31,7 +31,8 @@ class Trace {
         eviction, // from RAM; offset: the block's
         settled,  // a file's background download has nothing left to do
         frame,    // a slow one, reported by the host
-        lost      // size: the records that were dropped because writing fell behind
+        lost,     // size: the records that were dropped because writing fell behind
+        memory    // offset: the bytes the RAM cache may hold; size: the MiB available to apps
     };
     // Where a read's data came from. A read over several blocks can have more than one.
     enum Source : std::uint8_t { ram = 1, storage = 2, waited = 4, network = 8, error = 128 };

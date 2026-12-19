@@ -1,14 +1,17 @@
 #pragma once
 #include "romm_api.hpp"
+#include "memory.hpp"
 #include "trace.hpp"
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <list>
 #include <memory>
 #include <set>
 #include <mutex>
 #include <optional>
 #include <chrono>
+#include <thread>
 namespace romm {
 class DiskCache;
 enum class StreamCode {
@@ -63,6 +66,14 @@ class BlockCache {
     BlockCache(RomMApi&, RequestScheduler&, std::size_t block = 1048576,
                std::size_t capacity = 2147483648ULL, unsigned attempts = 3, double delay = .5,
                HttpOptions options = {}, DiskCache* disk = nullptr, Trace* trace = nullptr);
+    ~BlockCache();
+    using Available = std::function<std::optional<std::uint64_t>()>;
+    // Keeps the cache from using the last `reserve` bytes of memory that are available to apps,
+    // measured again and again while it holds data. Call it once, before reading.
+    void keep_free(std::uint64_t reserve, Available available = [] { return available_memory(); },
+                   std::chrono::milliseconds interval = std::chrono::seconds(1));
+    // The most bytes the cache may hold now: `max_size`, or less while memory is short.
+    std::size_t limit();
     Bytes fetch(const Json&, std::uint64_t, bool background = false,
                 const std::atomic_bool* cancel = nullptr);
     // Bytes from the start of block `first`: that block alone when it is cached, otherwise it and
@@ -72,8 +83,10 @@ class BlockCache {
                     const std::atomic_bool* cancel = nullptr, std::uint8_t* source = nullptr);
     // The most blocks one request may download.
     std::uint64_t run_blocks() const;
+    // How many blocks to read ahead: a part of what the cache may hold now, up to `maximum`.
+    std::uint64_t ahead_blocks(std::size_t maximum, double fraction);
     // The larger of the RAM cache and a usable storage cache.
-    std::uint64_t capacity() const;
+    std::uint64_t capacity();
     // Lets the storage cache keep a file's blocks. Call it before reading the file.
     void attach(const Json&);
     // Whether there is a storage cache.
@@ -102,6 +115,8 @@ class BlockCache {
     Json snapshot();
     const std::size_t block_size, max_size;
     std::size_t max_run_bytes = std::size_t{8} << 20;
+    // What the cache may always use, however short memory is.
+    std::size_t minimum_size = std::size_t{128} << 20;
     // The longest that one background request makes way for the game. Its connection times out
     // after a minute.
     std::chrono::milliseconds max_hold{10000};
@@ -124,7 +139,10 @@ class BlockCache {
     std::map<Key, std::pair<Block, std::list<Key>::iterator>> blocks_;
     std::map<std::uint64_t, std::string> etags_;
     std::map<std::uint64_t, StreamCode> invalid_;
-    std::size_t bytes_ = 0;
+    std::size_t bytes_ = 0, limit_;
+    std::condition_variable memory_cv_;
+    bool closing_ = false;
+    std::thread memory_; // measures it
     std::uint64_t hits_ = 0, misses_ = 0, requests_ = 0, downloaded_ = 0, evictions_ = 0,
                   errors_ = 0, waits_ = 0, disk_hits_ = 0;
     struct Counters {
@@ -146,6 +164,9 @@ class BlockCache {
     Json per_file_stats_locked() const;
     void valid(std::uint64_t);
     void invalidate(std::uint64_t, StreamCode);
+    void watch_memory(std::uint64_t reserve, const Available&, std::chrono::milliseconds interval);
+    // Evicts the least recently used blocks until `size` more bytes fit.
+    void make_room_locked(std::size_t size);
     // Adds a block to RAM, evicting the least recently used blocks to make room.
     void insert_locked(Key, Block);
     Block once(const Json&, std::uint64_t, std::uint64_t, bool, const std::atomic_bool*,
