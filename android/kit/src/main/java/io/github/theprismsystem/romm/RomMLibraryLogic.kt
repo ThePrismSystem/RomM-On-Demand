@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import java.io.File
 import java.net.URLDecoder
 
 /** Paths of the form `romm://<file id>/<file name>`, which the native RomM glue streams. */
@@ -314,6 +315,9 @@ object RomMCoverPaths {
 
     /** The cover's file on the device; a new cover (its path changes with its timestamp) gets a new one. */
     fun fileName(romId: Long, coverPath: String): String = "$romId-${Integer.toHexString(coverPath.hashCode())}.img"
+
+    /** A new file for a cover while it downloads. */
+    fun partialFile(directory: File, romId: Long): File = File.createTempFile("cover-$romId-", ".part", directory)
 
     fun coversOnPage(page: String): CoverPage {
         val root = json.parseToJsonElement(page).jsonObject

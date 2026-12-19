@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class RomMPathsTest {
     @Test
@@ -403,6 +404,18 @@ class CatalogAgeTest {
 
 class RomMCoverPathsTest {
     private val big = "/assets/romm/resources/roms/2/2/cover/big.png?ts=2026-12-17 17:43:33"
+
+    @Test
+    fun everyGameCanDownloadItsCover() {
+        val directory = Files.createTempDirectory("covers").toFile()
+        try {
+            val partials = listOf(1L, 1L, 42L, 43_121L).map { RomMCoverPaths.partialFile(directory, it) }
+            assertEquals(4, partials.distinct().size)
+            assertTrue(partials.all { it.isFile && it.parentFile == directory })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 
     @Test
     fun encodesTheSpaceInTheTimestamp() {

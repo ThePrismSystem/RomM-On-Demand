@@ -81,7 +81,7 @@ object RomMCovers {
 
     private fun download(api: RomMApiClient, romId: Long, path: String): File? = runCatching {
         val target = file(romId, path)
-        val partial = File.createTempFile("$romId-", ".part", directory())
+        val partial = RomMCoverPaths.partialFile(directory(), romId)
         partial.writeBytes(api.downloadCover(path))
         if (!partial.renameTo(target)) partial.delete()
         target.takeIf { it.exists() }
