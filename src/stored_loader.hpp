@@ -1,9 +1,10 @@
 #pragma once
-#include "streaming.hpp"
+#include "launch.hpp"
 #include <thread>
 namespace romm {
 // Moves the stored blocks of open files to RAM before the game reads them, one block at a time:
-// first the blocks after the latest read, then the rest of the file while RAM has room for it.
+// first those of the game's last launch, then the blocks after the latest read, then the rest of
+// the file while RAM has room for it.
 class StoredBlockLoader {
     struct File {
         BlockCache::Json file;
@@ -14,6 +15,7 @@ class StoredBlockLoader {
         std::atomic_bool stop{false};
     };
     BlockCache& cache_;
+    LaunchReplay& replay_;
     const std::size_t maximum_;
     const double fraction_;
     std::mutex mutex_;
@@ -46,9 +48,23 @@ class StoredBlockLoader {
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
             std::shared_ptr<File> f;
-            cv_.wait(lock, [&] { return closed_ || (f = pick()); });
+            std::optional<LaunchReplay::Claim> claim;
+            cv_.wait(lock, [&] {
+                return closed_ || (claim = replay_.claim_stored()) || (f = pick());
+            });
             if (closed_)
                 return;
+            if (claim) {
+                lock.unlock();
+                try {
+                    cache_.load_stored(claim->file, claim->first, true, claim->stop.get());
+                } catch (...) {
+                    // closed, or no longer valid
+                }
+                replay_.done(*claim);
+                lock.lock();
+                continue;
+            }
             const bool ahead = f->ahead != 0;
             std::uint64_t block;
             if (ahead) {
@@ -78,16 +94,22 @@ class StoredBlockLoader {
 
   public:
     // Reads ahead like ProgressiveDownloader. With `maximum` 0 it does nothing.
-    StoredBlockLoader(BlockCache& cache, std::size_t maximum, double fraction)
-        : cache_(cache), maximum_(maximum), fraction_(fraction) {
+    StoredBlockLoader(BlockCache& cache, LaunchReplay& replay, std::size_t maximum, double fraction)
+        : cache_(cache), replay_(replay), maximum_(maximum), fraction_(fraction) {
         if (cache_.stores() && maximum_)
             thread_ = std::thread([this] { run(); });
     }
     ~StoredBlockLoader() {
         shutdown();
     }
-    // Follows a file's reads, of which the latest ended in block `last`.
-    void read(const BlockCache::Json& file, std::uint64_t last) {
+    // The replay may have something to load.
+    void wake() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cv_.notify_all();
+    }
+    // Follows a file's reads, of which the latest ended in block `last`. Without `ahead`, only the
+    // rest of the file is loaded.
+    void read(const BlockCache::Json& file, std::uint64_t last, bool ahead = true) {
         const auto id = file.at("file_id").get<std::uint64_t>(),
                    size = file.at("size_bytes").get<std::uint64_t>();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -104,7 +126,8 @@ class StoredBlockLoader {
             f->other = last % f->total;
             f->rest = f->total;
         }
-        follow(*f, last);
+        if (ahead)
+            follow(*f, last);
         cv_.notify_all();
     }
     void stop(std::uint64_t id) {

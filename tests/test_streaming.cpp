@@ -597,6 +597,127 @@ TEST(NativeProgressive, ReadsAheadLessWhenTheCacheHasShrunk) {
     EXPECT_TRUE(f.cache.contains({7, 5}));
     EXPECT_FALSE(f.cache.contains({7, 6}));
 }
+namespace {
+// A game of 100 blocks and the downloader that starts it.
+struct Launch {
+    explicit Launch(std::size_t ram = 1024, std::size_t run = 4) : game(400, ram) {
+        game.cache.max_run_bytes = run;
+        downloader = std::make_unique<ProgressiveDownloader>(game.cache, 1, 1);
+    }
+    void replay(const std::vector<std::uint64_t>& blocks) {
+        LaunchOrder::Blocks order;
+        for (auto b : blocks)
+            order.push_back({7, b});
+        downloader->opened(game.file);
+        downloader->replay(std::move(order));
+    }
+    bool settled() {
+        return soon([&] { return downloader->idle(); });
+    }
+    // The blocks in the order in which they were requested.
+    std::vector<std::uint64_t> requested() {
+        std::vector<std::uint64_t> out;
+        for (const auto& r : game.requested())
+            out.push_back(std::stoull(r) / 4);
+        return out;
+    }
+    Wide game;
+    std::unique_ptr<ProgressiveDownloader> downloader;
+};
+} // namespace
+TEST(NativeLaunch, DownloadsTheLastLaunchBeforeAnythingElse) {
+    Launch l;
+    l.replay({50, 51, 20, 7});
+    l.downloader->start(l.game.file, 0);
+    ASSERT_TRUE(l.settled());
+    auto order = l.requested();
+    ASSERT_EQ(order.size(), 100u);
+    order.resize(5);
+    EXPECT_EQ(order, (std::vector<std::uint64_t>{50, 51, 20, 7, 0}));
+}
+TEST(NativeLaunch, DownloadsNeighboursInOneRequest) {
+    Launch l(1024, 16);
+    l.replay({50, 51, 52, 20, 21, 7});
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.game.requested(), (std::vector<std::string>{"200-211", "80-87", "28-31"}));
+}
+TEST(NativeLaunch, StaysWithinAThirdOfTheCacheAheadOfTheGame) {
+    Launch l(60); // 15 blocks
+    std::vector<std::uint64_t> blocks;
+    for (std::uint64_t b = 0; b < 20; ++b)
+        blocks.push_back(99 - 2 * b);
+    l.replay(blocks);
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested().size(), 5u);
+    EXPECT_TRUE(l.downloader->expected(7, 99, 99));
+    EXPECT_TRUE(l.downloader->expected(7, 99, 99)); // counts once
+    EXPECT_TRUE(l.downloader->expected(7, 97, 97));
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested(), (std::vector<std::uint64_t>{99, 97, 95, 93, 91, 89, 87}));
+}
+TEST(NativeLaunch, WaitsForAFileToOpen) {
+    Launch l;
+    l.downloader->replay({{7, 5}, {7, 6}});
+    ASSERT_TRUE(l.settled());
+    EXPECT_TRUE(l.requested().empty());
+    l.downloader->opened(l.game.file);
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested(), (std::vector<std::uint64_t>{5, 6}));
+}
+TEST(NativeLaunch, StopsWhenTheFileCloses) {
+    Launch l(60);
+    l.replay({10, 20, 30, 40, 50, 60, 70});
+    ASSERT_TRUE(l.settled());
+    l.downloader->stop(7);
+    EXPECT_TRUE(l.downloader->expected(7, 10, 10));
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested().size(), 5u);
+}
+TEST(NativeLaunch, TellsWhichReadsTheListCovers) {
+    Launch l;
+    EXPECT_FALSE(l.downloader->expected(7, 5, 5));
+    l.replay({5, 6, 8});
+    EXPECT_TRUE(l.downloader->expected(7, 5, 6));
+    EXPECT_FALSE(l.downloader->expected(7, 6, 7));
+    EXPECT_FALSE(l.downloader->expected(8, 5, 5));
+}
+TEST(NativeLaunch, DropsTheListWhenTheGameGoesElsewhere) {
+    Launch l(40);
+    std::vector<std::uint64_t> blocks;
+    for (std::uint64_t b = 0; b < 20; ++b)
+        blocks.push_back(b);
+    l.replay(blocks);
+    ASSERT_TRUE(l.settled());
+    for (std::uint64_t b = 50; b < 82; ++b)
+        l.downloader->expected(7, b, b);
+    EXPECT_TRUE(l.downloader->expected(7, 0, 0));
+    EXPECT_FALSE(l.downloader->expected(7, 82, 82));
+    EXPECT_FALSE(l.downloader->expected(7, 1, 1));
+}
+TEST(NativeLaunch, GoesOnAfterAnOutage) {
+    Launch l;
+    std::atomic_bool away{true};
+    l.game.before_response = [&] {
+        if (away)
+            throw HttpError("No network");
+    };
+    l.replay({50, 20, 7});
+    ASSERT_TRUE(soon([&] { return l.requested().size() == 1; }));
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested().size(), 1u);
+    away = false;
+    l.downloader->expected(7, 99, 99); // a read has worked again
+    ASSERT_TRUE(l.settled());
+    EXPECT_EQ(l.requested(), (std::vector<std::uint64_t>{50, 50, 20, 7}));
+}
+TEST(NativeLaunch, DoesNothingWithoutReadAhead) {
+    Wide game(400);
+    ProgressiveDownloader d(game.cache, 1, 1, false);
+    d.opened(game.file);
+    d.replay({{7, 5}});
+    EXPECT_TRUE(d.idle());
+    EXPECT_FALSE(d.expected(7, 5, 5));
+}
 TEST(NativeStreaming, PriorityAndFileCounters) {
     Fixture f;
     f.cache.fetch(f.file, 0, true);
@@ -1159,4 +1280,41 @@ TEST(StoredProgressive, RollsWhileTheDriveIsFull) {
     d.notify_read(s.file, 12, 4);
     ASSERT_TRUE(wait_idle(d));
     EXPECT_EQ(s.requested(), (std::vector<std::string>{"12-15", "16-19"}));
+}
+TEST(StoredLaunch, LoadsTheLastLaunchInItsOrder) {
+    Stored s(400);
+    s.store();
+    auto ram = s.fresh(80); // twenty blocks
+    ProgressiveDownloader d(*ram);
+    LaunchOrder::Blocks order;
+    for (std::uint64_t b = 0; b < 40; ++b)
+        order.push_back({7, 99 - 2 * b});
+    d.opened(s.file);
+    d.replay(order);
+    d.start(s.file, 0);
+    ASSERT_TRUE(soon([&] { return d.idle(); }));
+    EXPECT_TRUE(ram->loaded({7, 89}));
+    // Nothing that is loaded on the side replaces a block the game is about to read.
+    for (const auto& k : order) {
+        ASSERT_TRUE(ram->loaded(k)) << k.second;
+        ram->read(s.file, k.second * 4, 4);
+        EXPECT_TRUE(d.expected(7, k.second, k.second));
+        ASSERT_TRUE(soon([&] { return d.idle(); }));
+    }
+    EXPECT_TRUE(s.requested().empty());
+}
+TEST(StoredLaunch, DownloadsOnlyWhatStorageLacks) {
+    Stored s(400);
+    for (auto b : {50, 7})
+        s.disk.write(7, b, s.expected(b * 4, 4), s.tag, true);
+    s.disk.flush();
+    auto ram = s.fresh();
+    ram->max_run_bytes = 4;
+    ProgressiveDownloader d(*ram, 1, 1);
+    d.opened(s.file);
+    d.replay({{7, 50}, {7, 20}, {7, 7}, {7, 30}});
+    ASSERT_TRUE(soon([&] { return d.idle(); }));
+    for (auto b : {50, 20, 7, 30})
+        EXPECT_TRUE(ram->loaded({7, static_cast<std::uint64_t>(b)})) << b;
+    EXPECT_EQ(s.requested(), (std::vector<std::string>{"80-83", "120-123"}));
 }

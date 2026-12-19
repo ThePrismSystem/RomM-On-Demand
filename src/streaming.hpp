@@ -85,9 +85,13 @@ class BlockCache {
     std::uint64_t run_blocks() const;
     // How many blocks to read ahead: a part of what the cache may hold now, up to `maximum`.
     std::uint64_t ahead_blocks(std::size_t maximum, double fraction);
-    // Tells that the game read these blocks: storage keeps them longest, and stores those it lacks
-    // from RAM.
-    void used(const Json& file, const std::vector<std::uint64_t>& blocks);
+    // Tells that the game read these blocks, and whether that was while it started: storage keeps
+    // them longest, and stores those it lacks from RAM.
+    void used(const Json& file, const std::vector<std::uint64_t>& blocks, bool launch = false);
+    // Tells which of a file's blocks the game will read while it starts.
+    void launch(std::uint64_t id, const std::vector<std::uint64_t>& blocks);
+    // Names the version of a file, as the catalog describes it.
+    std::string version(const Json& file) const;
     // The larger of the RAM cache and a usable storage cache.
     std::uint64_t capacity();
     // Lets the storage cache keep a file's blocks. Call it before reading the file.
@@ -97,7 +101,8 @@ class BlockCache {
         return disk_ != nullptr;
     }
     // Moves a stored block to RAM, after the game's own reads from storage. Returns false when that
-    // needs room and `evict` doesn't allow making some.
+    // needs room and `evict` doesn't allow making some. Such a block is also the first to be
+    // evicted.
     bool load_stored(const Json&, std::uint64_t block, bool evict, const std::atomic_bool* cancel);
     // The recording to add to, or null while there is none.
     Trace* trace() const {
@@ -110,6 +115,8 @@ class BlockCache {
     bool verify(const Json&);
     // Whether a block is in RAM or in the storage cache.
     bool contains(Key);
+    // Whether a block is in RAM.
+    bool loaded(Key);
     void clear();
     Json stats();
     Json priority_stats();

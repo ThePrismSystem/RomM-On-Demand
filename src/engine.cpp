@@ -209,7 +209,8 @@ struct Streaming {
     std::unique_ptr<VirtualLibrary> library;
 };
 Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalog,
-                         const Catalog::Platforms& visible, Trace& trace) {
+                         const Catalog::Platforms& visible, Trace& trace,
+                         const std::filesystem::path& root) {
     Streaming out;
     auto& s = settings.at("cache");
     auto workers = s.at("background_workers").get<unsigned>();
@@ -240,7 +241,7 @@ Streaming make_streaming(const Settings& settings, RomMApi& api, Catalog& catalo
         a.at("maximum_blocks").get<size_t>(), a.at("maximum_cache_fraction").get<double>());
     ROMM_CONNECT_STAGE("Construct virtual library");
     out.library = std::make_unique<VirtualLibrary>(catalog, *out.cache, *out.downloader,
-                                                   s.at("progressive"), visible);
+                                                   s.at("progressive"), visible, root / "launch");
     return out;
 }
 // Publishes the streaming parts; the library last, as it marks the engine connected.
@@ -293,7 +294,7 @@ void change_settings(romm_engine& e, const std::function<Settings(const Settings
         const auto played = e.library->played();
         const auto restart = [&](const Settings& with) {
             Catalog catalog(e.catalog_path);
-            start_streaming(e, make_streaming(with, *e.api, catalog, e.visible, e.trace));
+            start_streaming(e, make_streaming(with, *e.api, catalog, e.visible, e.trace, e.root));
             e.library->keep_played(played);
         };
         stop_streaming(e);
@@ -522,7 +523,8 @@ romm_result_t romm_engine_connect(romm_engine_t* e, int synchronize) {
         ROMM_CONNECT_STAGE("Verify catalog identity");
         if (catalog.get_info("identity") != std::optional<std::string>(catalog_identity(*api)))
             throw StateError{};
-        auto streaming = make_streaming(e->settings, *api, catalog, filter.visible, e->trace);
+        auto streaming = make_streaming(e->settings, *api, catalog, filter.visible, e->trace,
+                                        e->root);
         ROMM_CONNECT_STAGE("Publish connected engine");
         e->api = std::move(api);
         e->visible = std::move(filter.visible);
@@ -621,7 +623,7 @@ romm_result_t romm_engine_refresh_catalog(romm_engine_t* e, int reuse_staged, in
             Catalog staged(e->staged_path / "catalog.db");
             candidate = std::make_unique<VirtualLibrary>(staged, *e->cache, *e->downloader,
                                                          e->settings["cache"]["progressive"],
-                                                         e->staged_platforms);
+                                                         e->staged_platforms, e->root / "launch");
         }
         bool same = candidate->list_files() == e->library->list_files();
         if (!same && (!e->library->idle() || !e->downloader->idle()))

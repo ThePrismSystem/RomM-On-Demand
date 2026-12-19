@@ -74,6 +74,11 @@ class DiskCache {
                bool wait);
     // Raises a block's rank. Returns whether the block is neither stored nor about to be.
     bool use(std::uint64_t id, std::uint64_t block, Rank rank = Rank::read);
+    // Says which of a file's blocks are read while the game starts. Those that were before count
+    // as read from now on.
+    void launch(std::uint64_t id, const std::vector<std::uint64_t>& blocks);
+    // Names the version of a file, as the catalog describes it.
+    static std::string version(const Json& file, const std::string& server, std::size_t block_size);
     void remove(std::uint64_t id);
     // Deletes everything stored. Returns whether the drive allowed it.
     bool clear();
@@ -140,6 +145,7 @@ class DiskCache {
     Ranks load_ranks(const std::string& dir, std::uint64_t size) const;
     void save_ranks();
     static Rank rank_of(const Ranks& ranks, std::uint64_t block);
+    void set_rank_locked(Key key, File& file, Rank rank);
     void run();
     void index();
     void store(const Job& job);

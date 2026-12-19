@@ -254,6 +254,8 @@ The platform list passed to `romm_engine_create` (RomM slugs or folder names) li
 
 When a game starts, `romm_engine_prefetch_file` marks its file: while the file is open, all of it downloads in the background instead of only after a number of reads. The mark stays until another file replaces it.
 
+Games read mostly the same data in the same order each time they start. The engine records the first 1 GiB that a marked game reads, from its own file and from files open at the same time, such as an update. It keeps that order in the `launch` folder of its state directory. The next time, those blocks are fetched before all others, from storage or from the server, until the game reads something else.
+
 A read that fails because of the network is tried three times, then returns `ROMM_ERROR_NETWORK`. A connection that stays silent for 10 seconds counts as lost, and the next attempt opens a new one. To keep a game waiting through a longer outage, call `romm_engine_read_at` again. To end a read that waits, for example because the player quits, close its file from another thread.
 
 `cache.block_size_mib` can be a fraction, in steps of 0.0625 (64 KiB). Small blocks answer small reads sooner, and consecutive missing blocks are still fetched in one request. Versions up to 1.2.0 can't read a configuration with a fractional block size or a storage cache.

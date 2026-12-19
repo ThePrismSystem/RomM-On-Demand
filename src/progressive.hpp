@@ -5,7 +5,8 @@
 #include <thread>
 #include <memory>
 namespace romm {
-// Fixed worker pool; each worker claims a run of consecutive queued blocks at a time.
+// Fixed worker pool; each worker claims a run of consecutive queued blocks at a time. The blocks of
+// the game's last launch go before all others.
 class ProgressiveDownloader {
     struct Job {
         BlockCache::Json file;
@@ -27,6 +28,7 @@ class ProgressiveDownloader {
     bool ahead_;
     uint64_t cursor_ = 0;
     bool have_cursor_ = false;
+    LaunchReplay replay_;
     std::unique_ptr<StoredBlockLoader> loader_;
     void note(Trace::Kind kind, uint64_t id, uint64_t block, size_t blocks) {
         if (auto* t = cache_.trace()) {
@@ -98,14 +100,47 @@ class ProgressiveDownloader {
         });
         note(Trace::Kind::window, id, next, j.queue.size());
     }
+    void download(const BlockCache::Json& file, uint64_t next, uint64_t last,
+                  const std::atomic_bool* stop) {
+        const auto id = file.at("file_id").get<uint64_t>();
+        while (next <= last) {
+            if (cache_.contains({id, next})) {
+                ++next;
+                continue;
+            }
+            auto bytes = cache_.fetch_run(file, next, last, true, stop);
+            if (bytes->empty())
+                break;
+            next += (bytes->size() + cache_.block_size - 1) / cache_.block_size;
+        }
+    }
+    void download(const LaunchReplay::Claim& claim) {
+        try {
+            download(claim.file, claim.first, claim.last, claim.stop.get());
+            replay_.done(claim);
+        } catch (const StreamError& e) {
+            replay_.failed(claim, e.code == StreamCode::network);
+        } catch (...) {
+            replay_.failed(claim, false);
+        }
+    }
+    // Lets the threads look at the replay again.
+    void wake() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+        }
+        cv_.notify_all();
+        loader_->wake();
+    }
     void worker() {
         for (;;) {
             std::shared_ptr<Job> j;
+            std::optional<LaunchReplay::Claim> claim;
             uint64_t id = 0, b = 0, last = 0;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [&] {
-                    if (closed_)
+                    if (closed_ || (claim = replay_.claim_missing(cache_.run_blocks())))
                         return true;
                     for (auto& p : jobs_)
                         if (!p.second->stop && !p.second->queue.empty())
@@ -114,6 +149,11 @@ class ProgressiveDownloader {
                 });
                 if (closed_)
                     return;
+                if (claim) {
+                    lock.unlock();
+                    download(*claim);
+                    continue;
+                }
                 auto pick = [&](auto first, auto end) {
                     for (auto i = first; i != end; ++i)
                         if (!i->second->stop && !i->second->queue.empty())
@@ -140,16 +180,7 @@ class ProgressiveDownloader {
                 }
             }
             try {
-                for (auto next = b; next <= last;) {
-                    if (cache_.contains({id, next})) {
-                        ++next;
-                        continue;
-                    }
-                    auto bytes = cache_.fetch_run(j->file, next, last, true, &j->stop);
-                    if (bytes->empty())
-                        break;
-                    next += (bytes->size() + cache_.block_size - 1) / cache_.block_size;
-                }
+                download(j->file, b, last, &j->stop);
             } catch (...) {
                 j->stop = true;
             }
@@ -197,11 +228,13 @@ class ProgressiveDownloader {
   public:
     explicit ProgressiveDownloader(BlockCache& cache, size_t buffer = 8, unsigned workers = 2,
                           bool ahead = true, size_t maximum = 64, double fraction = .25)
-        : cache_(cache), buffer_(buffer), maximum_(maximum), fraction_(fraction), ahead_(ahead) {
+        : cache_(cache), buffer_(buffer), maximum_(maximum), fraction_(fraction), ahead_(ahead),
+          replay_(cache) {
         if (!workers || !maximum || !(fraction > 0 && fraction <= 1))
             throw std::invalid_argument("Invalid progressive settings");
         try {
-            loader_ = std::make_unique<StoredBlockLoader>(cache, ahead ? maximum : 0, fraction);
+            loader_ = std::make_unique<StoredBlockLoader>(cache, replay_, ahead ? maximum : 0,
+                                                         fraction);
             for (unsigned i = 0; i < workers; ++i)
                 workers_.emplace_back([this] { worker(); });
         } catch (...) {
@@ -212,8 +245,32 @@ class ProgressiveDownloader {
     ~ProgressiveDownloader() {
         shutdown();
     }
+    // Fetches these blocks before anything else, as soon as their files are open, until the game
+    // reads other data than that.
+    void replay(LaunchOrder::Blocks blocks) {
+        if (!ahead_)
+            return;
+        replay_.start(std::move(blocks));
+        wake();
+    }
+    void end_replay() {
+        replay_.end();
+    }
+    void opened(const BlockCache::Json& f) {
+        replay_.opened(f);
+        wake();
+    }
+    // Notes a read of the game. Returns whether the replay takes care of what comes next.
+    bool expected(uint64_t id, uint64_t first, uint64_t last) {
+        const bool expected = replay_.read(id, first, last);
+        wake();
+        return expected;
+    }
     void start(const BlockCache::Json& f, uint64_t last = 0) {
-        loader_->read(f, last);
+        const bool replaying = replay_.active();
+        loader_->read(f, last, !replaying);
+        if (replaying && f.at("size_bytes").get<uint64_t>() > cache_.capacity())
+            return;
         std::lock_guard<std::mutex> lock(mutex_);
         start_locked(f, last);
     }
@@ -253,6 +310,7 @@ class ProgressiveDownloader {
         }
     }
     void stop(uint64_t id) {
+        replay_.closed(id);
         loader_->stop(id);
         std::lock_guard<std::mutex> lock(mutex_);
         restart_.erase(id);
@@ -267,7 +325,7 @@ class ProgressiveDownloader {
     }
     bool idle() {
         std::lock_guard<std::mutex> lock(mutex_);
-        return jobs_.empty() && restart_.empty() && loader_->idle();
+        return jobs_.empty() && restart_.empty() && loader_->idle() && replay_.idle();
     }
     // Whether the file's background download is running.
     bool downloading(uint64_t id) {
