@@ -56,6 +56,9 @@ object RomMManager {
     /** Set while a streamed game loads its data after being started; null otherwise. */
     val launchProgress: StateFlow<LaunchProgress?> = launchWatcher.progress
 
+    /** Whether the streamed game waits for its data. */
+    val streamWait: StateFlow<StreamWait> = launchWatcher.wait
+
     private val _status = MutableStateFlow<RomMStatus>(RomMStatus.NotConfigured)
     val status: StateFlow<RomMStatus> = _status
 
@@ -347,7 +350,7 @@ object RomMManager {
 
     fun engineStats(): String? = if (connected) RomMNative.stats() else null
 
-    /** Streams the RomM game that is about to boot, and follows it until it has loaded. */
+    /** Streams the RomM game that is about to boot, and follows it until it stops. */
     fun startStreaming(path: String) {
         startTrace(path)
         val fileId = RomMPaths.fileId(path) ?: return
@@ -357,7 +360,7 @@ object RomMManager {
 
     /** The game has stopped. */
     fun stopStreaming(path: String) {
-        if (RomMPaths.isRomMPath(path) && engineReady) RomMNative.endLaunch()
+        if (RomMPaths.isRomMPath(path) && engineReady) RomMNative.endGame()
         launchWatcher.end(path)
         stopTrace(path)
     }

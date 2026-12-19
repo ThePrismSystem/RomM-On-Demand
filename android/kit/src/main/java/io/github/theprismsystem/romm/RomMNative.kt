@@ -45,11 +45,12 @@ object RomMNative {
 
     /**
      * How far the game of the last [prefetchFile] has loaded: 1 while it loads, the milliseconds it
-     * waited, the bytes it read and the download speed in bytes per second.
+     * waited, the bytes it read, the download speed in bytes per second, and the [StreamWait].
      */
     @JvmStatic external fun launchProgress(): LongArray?
 
-    @JvmStatic external fun endLaunch()
+    /** The game of the last [prefetchFile] has stopped. Its reads waited for the server until here. */
+    @JvmStatic external fun endGame()
 
     /** Records the engine's reads and downloads and the host's slow frames to [path] until [stopTrace]. */
     @JvmStatic external fun startTrace(path: String): Int

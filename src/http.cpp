@@ -4,6 +4,7 @@
 
 #include <curl/curl.h>
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -46,23 +47,29 @@ void initialize_curl() {
     (void)runtime;
 }
 
-int transfer_progress(void* context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
-    const auto& cancelled = *static_cast<const std::function<bool()>*>(context);
-    try {
-        return cancelled && cancelled() ? 1 : 0;
-    } catch (...) {
-        return 1;
-    }
-}
-
 struct ResponseState {
     HttpResponse response;
     std::size_t maximum;
     CURL* handle;
     const std::function<void(const HttpResponse&)>& received;
-    bool failed = false;
+    const std::function<bool()>& cancelled;
+    const std::chrono::milliseconds stall_timeout;
+    bool failed = false, stalled = false;
     std::exception_ptr error;
+    std::chrono::steady_clock::time_point last_data = std::chrono::steady_clock::now();
 };
+
+// curl calls this at least once a second, but not while a callback below runs.
+int transfer_progress(void* context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
+    auto& state = *static_cast<ResponseState*>(context);
+    state.stalled = state.stall_timeout.count() > 0 &&
+                    std::chrono::steady_clock::now() - state.last_data >= state.stall_timeout;
+    try {
+        return state.stalled || (state.cancelled && state.cancelled()) ? 1 : 0;
+    } catch (...) {
+        return 1;
+    }
+}
 
 std::size_t write_body(char* data, std::size_t size, std::size_t count, void* context) noexcept {
     auto& state = *static_cast<ResponseState*>(context);
@@ -83,6 +90,7 @@ std::size_t write_body(char* data, std::size_t size, std::size_t count, void* co
         const auto* begin = reinterpret_cast<const unsigned char*>(data);
 
         state.response.body.insert(state.response.body.end(), begin, begin + bytes);
+        state.last_data = std::chrono::steady_clock::now();
     } catch (...) {
         state.failed = true;
         return 0;
@@ -94,6 +102,7 @@ std::size_t write_body(char* data, std::size_t size, std::size_t count, void* co
     try {
         curl_easy_getinfo(state.handle, CURLINFO_RESPONSE_CODE, &state.response.status);
         state.received(state.response);
+        state.last_data = std::chrono::steady_clock::now();
 
         return bytes;
     } catch (...) {
@@ -251,7 +260,12 @@ HttpResponse HttpClient::get(const std::string& url,
     } lease{*state_, handle};
     curl_easy_reset(handle.get());
 
-    ResponseState state{{}, options.maximum_response_bytes, handle.get(), options.received, false, {}};
+    ResponseState state{{},
+                        options.maximum_response_bytes,
+                        handle.get(),
+                        options.received,
+                        options.cancelled,
+                        std::chrono::milliseconds(options.stall_timeout_ms)};
 
     auto set = [&](CURLoption option, auto value) {
         if (curl_easy_setopt(handle.get(), option, value) != CURLE_OK)
@@ -279,6 +293,7 @@ HttpResponse HttpClient::get(const std::string& url,
     set(CURLOPT_NOSIGNAL, 1L);
     set(CURLOPT_CONNECTTIMEOUT_MS, options.connect_timeout_ms);
     set(CURLOPT_TIMEOUT_MS, options.transfer_timeout_ms);
+    set(CURLOPT_FRESH_CONNECT, options.new_connection ? 1L : 0L);
     set(CURLOPT_HTTPHEADER, request_headers.list);
     if (options.post) {
         set(CURLOPT_POST, 1L);
@@ -291,16 +306,19 @@ HttpResponse HttpClient::get(const std::string& url,
     set(CURLOPT_HEADERFUNCTION, write_header);
     set(CURLOPT_HEADERDATA, &state);
 
-    if (options.cancelled) {
-        if (options.cancelled())
-            throw HttpCancelled("HTTP request cancelled");
+    if (options.cancelled && options.cancelled())
+        throw HttpCancelled("HTTP request cancelled");
 
+    if (options.cancelled || options.stall_timeout_ms > 0) {
         set(CURLOPT_NOPROGRESS, 0L);
         set(CURLOPT_XFERINFOFUNCTION, transfer_progress);
-        set(CURLOPT_XFERINFODATA, &options.cancelled);
+        set(CURLOPT_XFERINFODATA, &state);
     }
 
     const auto result = curl_easy_perform(handle.get());
+
+    if (result == CURLE_ABORTED_BY_CALLBACK && state.stalled)
+        throw HttpError("No data from the server");
 
     if (result == CURLE_ABORTED_BY_CALLBACK)
         throw HttpCancelled("HTTP request cancelled");

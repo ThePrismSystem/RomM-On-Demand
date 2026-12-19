@@ -20,10 +20,12 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import io.github.theprismsystem.romm.LaunchProgress
 import io.github.theprismsystem.romm.R
 import io.github.theprismsystem.romm.RomMManager
+import io.github.theprismsystem.romm.StreamWait
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
-/** A slim bar over the game's screen while a streamed game loads its data; hidden otherwise. */
+/** A slim bar over the game's screen while a streamed game loads or waits for its data; hidden otherwise. */
 class RomMLaunchBar @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -31,7 +33,7 @@ class RomMLaunchBar @JvmOverloads constructor(
     private val label = TextView(context).apply {
         setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
         setTextColor(Color.WHITE)
-        maxLines = 1
+        maxLines = 2
     }
     private val bar = LinearProgressIndicator(context).apply { max = PROGRESS_MAX }
     private var watching: Job? = null
@@ -59,7 +61,8 @@ class RomMLaunchBar @JvmOverloads constructor(
         val owner = findViewTreeLifecycleOwner() ?: return
         watching = owner.lifecycleScope.launch {
             owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                RomMManager.launchProgress.collect { show(it) }
+                combine(RomMManager.launchProgress, RomMManager.streamWait, ::Pair)
+                    .collect { (progress, wait) -> show(progress, wait) }
             }
         }
     }
@@ -70,11 +73,17 @@ class RomMLaunchBar @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun show(progress: LaunchProgress?) {
-        isVisible = progress?.visible == true
-        if (progress == null || !progress.visible) return
-        label.text = text(progress)
-        val fraction = progress.fraction
+    private fun show(progress: LaunchProgress?, wait: StreamWait) {
+        val loading = progress?.takeIf { it.visible }
+        val text = when (wait) {
+            StreamWait.UNREACHABLE -> context.getString(R.string.romm_wait_unreachable)
+            StreamWait.SLOW -> context.getString(R.string.romm_wait_slow)
+            StreamWait.NONE -> loading?.let(::text)
+        }
+        isVisible = text != null
+        if (text == null) return
+        label.text = text
+        val fraction = loading?.fraction
         if (bar.isIndeterminate != (fraction == null)) {
             // The indicator may refuse to become indeterminate while it is on screen.
             bar.isVisible = false
@@ -90,8 +99,8 @@ class RomMLaunchBar @JvmOverloads constructor(
         val amount =
             if (expected == null || progress.fraction == null) context.getString(R.string.romm_launch_loaded, loaded)
             else context.getString(R.string.romm_launch_loaded_of, loaded, expected / MIB)
-        val speed = progress.bytesPerSecond.toFloat() / MIB
-        return if (speed < SLOWEST_SHOWN) amount else context.getString(R.string.romm_launch_speed, amount, speed)
+        if (!progress.arriving) return amount
+        return context.getString(R.string.romm_launch_speed, amount, progress.bytesPerSecond.toFloat() / MIB)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -103,7 +112,6 @@ class RomMLaunchBar @JvmOverloads constructor(
         private const val WIDTH_DP = 320
         private const val MARGIN_DP = 24
         private const val MIB = 1L shl 20
-        private const val SLOWEST_SHOWN = 0.1f
         private const val BACKGROUND = 0xCC000000.toInt()
 
         /** Puts the bar at the bottom of a game's screen. It shows and hides itself. */

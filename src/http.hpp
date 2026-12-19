@@ -20,6 +20,11 @@ struct HttpResponse {
 struct HttpOptions {
     long connect_timeout_ms = 10000;
     long transfer_timeout_ms = 60000;
+    // Gives up when no data arrives for this long; 0 waits for transfer_timeout_ms. What `received`
+    // takes doesn't count.
+    long stall_timeout_ms = 0;
+    // Doesn't reuse a connection, as an earlier one may have died without a sign.
+    bool new_connection = false;
     std::size_t maximum_response_bytes = 32 * 1024 * 1024;
     bool allow_http = false;
     // Sends a POST without a body instead of a GET.
