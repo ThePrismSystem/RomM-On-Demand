@@ -19,6 +19,7 @@ object CacheSettings {
     const val MAX_STORAGE_GB = 20
     private const val MIB_PER_GB = 1024
     private const val MEMORY_RESERVE_SHARE = 5
+    private const val MAX_MEMORY_RESERVE_MIB = 1536
 
     /** A custom storage size typed by the player: a whole number of GB from 1 to 20, else null. */
     fun parseStorageGb(text: String): Int? =
@@ -36,10 +37,12 @@ object CacheSettings {
         (chosen ?: available.firstOrNull())?.let { "$it/romm-cache" }
 
     /**
-     * The memory the RAM cache leaves alone, a fifth of the device's. The cache shrinks when less
-     * than that is available; Android ends other apps, such as a VPN, when memory runs out.
+     * The memory the RAM cache leaves alone, a fifth of the device's, but at most 1.5 GB. The cache
+     * shrinks when less than that is available; Android ends other apps, such as a VPN, when memory
+     * runs out. Large games leave less than 3 GB of 15 even without a cache.
      */
-    fun memoryReserveMib(deviceBytes: Long): Int = (deviceBytes / MEMORY_RESERVE_SHARE shr 20).toInt()
+    fun memoryReserveMib(deviceBytes: Long): Int =
+        (deviceBytes / MEMORY_RESERVE_SHARE shr 20).toInt().coerceAtMost(MAX_MEMORY_RESERVE_MIB)
 
     /**
      * The host's engine tuning with both caches set. Without a storage folder the storage cache is
