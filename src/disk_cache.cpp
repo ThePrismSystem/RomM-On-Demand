@@ -461,11 +461,17 @@ void DiskCache::index() {
         victims = evict_locked(total_ - std::min(total_, max_bytes));
         forgotten_.clear();
         indexed_ = true;
+        busy_ = true;
     }
     cv_.notify_all();
     std::error_code ec;
     for (const auto& v : victims)
         fs::remove(v, ec);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_ = false;
+    }
+    cv_.notify_all();
 }
 void DiskCache::store(const Job& job) {
     const Key key{job.id, job.block};
