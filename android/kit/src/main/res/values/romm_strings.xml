@@ -72,6 +72,9 @@
     <string name="romm_saves_replace_title">Replace this device\'s saves?</string>
     <string name="romm_saves_replace_message">Copies RomM doesn\'t have are uploaded first, so you can switch back later.</string>
     <string name="romm_saves_replace">Replace</string>
+    <string name="romm_launch_loaded">Buffering: %1$d MB</string>
+    <string name="romm_launch_loaded_of">Buffering: %1$d of about %2$d MB</string>
+    <string name="romm_launch_speed">%1$s · %2$.1f MB/s</string>
     <string name="romm_saves_checking">Checking RomM for saves…</string>
     <string name="romm_saves_nothing">RomM has no saves for this game</string>
     <string name="romm_saves_applied">RomM saves applied</string>

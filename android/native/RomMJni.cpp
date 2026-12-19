@@ -3,6 +3,8 @@
 // Exposes the RomM-On-Demand engine (libromm.so) to the kit's Kotlin side
 // (io.github.theprismsystem.romm.RomMNative). Streaming itself lives in RomMEngine.
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -218,6 +220,29 @@ JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_prefetchFil
   romm_engine_t* const engine = Engine();
   return engine ? romm_engine_prefetch_file(engine, static_cast<romm_file_id_t>(file_id)) :
                   NO_ENGINE;
+}
+
+JNIEXPORT jlongArray JNICALL Java_io_github_theprismsystem_romm_RomMNative_launchProgress(JNIEnv* env,
+                                                                                            jclass)
+{
+  if (!Engine())
+    return nullptr;
+  const RomM::LaunchProgress progress = RomM::LaunchNow();
+  const std::array<jlong, 4> values{
+      progress.state.loading,
+      std::chrono::duration_cast<std::chrono::milliseconds>(progress.state.waited).count(),
+      static_cast<jlong>(progress.state.loaded_bytes),
+      static_cast<jlong>(progress.bytes_per_second),
+  };
+  const jlongArray result = env->NewLongArray(static_cast<jsize>(values.size()));
+  if (result)
+    env->SetLongArrayRegion(result, 0, static_cast<jsize>(values.size()), values.data());
+  return result;
+}
+
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_endLaunch(JNIEnv*, jclass)
+{
+  RomM::EndLaunch();
 }
 
 JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_startTrace(JNIEnv* env, jclass,

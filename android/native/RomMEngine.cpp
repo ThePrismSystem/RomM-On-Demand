@@ -37,6 +37,7 @@ std::unordered_set<std::uint64_t> s_opened;
 // The game being played, for the streaming stats panel; 0 before any RomM game boots.
 std::atomic<std::uint64_t> s_played_file = 0;
 StreamStats s_stats;
+Launch s_launch;
 
 std::atomic<bool> s_recording = false;
 std::mutex s_frames_mutex;
@@ -62,6 +63,19 @@ std::optional<FileSample> PollFile(romm_engine_t* engine, std::uint64_t file_id)
     return std::nullopt;
   }
   return ParseFileSample(std::string_view(buffer.data(), required - 1), *size);
+}
+
+// Brings s_stats up to date, at most once per STATS_POLL_INTERVAL.
+void PollStats(romm_engine_t* engine, std::uint64_t file_id, StreamStats::Clock::time_point now)
+{
+  static std::mutex s_poll_mutex;
+  static StreamStats::Clock::time_point s_last_poll{};
+  std::lock_guard lock(s_poll_mutex);
+  if (now - s_last_poll < STATS_POLL_INTERVAL)
+    return;
+  s_last_poll = now;
+  if (const std::optional<FileSample> sample = PollFile(engine, file_id))
+    s_stats.Sampled(*sample, now);
 }
 }  // namespace
 
@@ -110,6 +124,25 @@ void SetPlayedFile(std::uint64_t file_id)
 {
   s_played_file.store(file_id);
   s_stats.Reset();
+  s_launch.Begin();
+}
+
+LaunchProgress LaunchNow()
+{
+  romm_engine_t* const engine = s_engine.load();
+  const Launch::Clock::time_point now = Launch::Clock::now();
+  LaunchProgress progress{s_launch.Now(now)};
+  if (engine && progress.state.loading)
+  {
+    PollStats(engine, s_played_file.load(), now);
+    progress.bytes_per_second = s_stats.BytesPerSecond();
+  }
+  return progress;
+}
+
+void EndLaunch()
+{
+  s_launch.End();
 }
 
 romm_result_t StartTrace(const std::string& path)
@@ -135,6 +168,8 @@ void StopTrace()
 
 void FrameShown()
 {
+  if (s_launch.Active())
+    s_launch.FrameShown(Launch::Clock::now());
   if (!s_recording.load(std::memory_order_relaxed))
     return;
   std::optional<FrameTimer::Clock::duration> slow;
@@ -167,18 +202,8 @@ std::vector<Line> PanelLines()
   if (!engine || !file_id)
     return {};
 
-  static std::mutex s_poll_mutex;
-  static StreamStats::Clock::time_point s_last_poll{};
   const StreamStats::Clock::time_point now = StreamStats::Clock::now();
-  {
-    std::lock_guard lock(s_poll_mutex);
-    if (now - s_last_poll >= STATS_POLL_INTERVAL)
-    {
-      s_last_poll = now;
-      if (const std::optional<FileSample> sample = PollFile(engine, file_id))
-        s_stats.Sampled(*sample, now);
-    }
-  }
+  PollStats(engine, file_id, now);
   std::vector<Line> lines = s_stats.Lines(now);
   if (!lines.empty() && s_recording.load())
     lines.push_back({"Recording streaming trace"});
@@ -230,6 +255,9 @@ std::size_t OpenFile::Read(std::uint64_t offset, std::uint8_t* out, std::size_t 
   const StreamStats::Clock::time_point started = StreamStats::Clock::now();
   if (timed)
     s_stats.ReadStarted(started);
+  std::optional<std::uint64_t> launch_read;
+  if (s_launch.Active())
+    launch_read = s_launch.ReadStarted(started);
 
   // The engine may return fewer bytes than requested; keep asking until the request is filled.
   std::size_t done = 0;
@@ -249,6 +277,8 @@ std::size_t OpenFile::Read(std::uint64_t offset, std::uint8_t* out, std::size_t 
 
   if (timed)
     s_stats.ReadFinished(started, StreamStats::Clock::now());
+  if (launch_read)
+    s_launch.ReadFinished(*launch_read, m_file_id, offset, done, Launch::Clock::now());
   return done;
 }
 }  // namespace RomM

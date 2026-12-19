@@ -65,6 +65,9 @@ public:
 
   std::vector<Line> Lines(Clock::time_point now) const;
 
+  // The download speed between the last two samples, over all files.
+  double BytesPerSecond() const;
+
 private:
   std::atomic<Clock::rep> m_read_started{0};
 
