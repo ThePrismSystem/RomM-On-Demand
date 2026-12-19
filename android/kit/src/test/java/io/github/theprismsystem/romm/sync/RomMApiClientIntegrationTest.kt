@@ -3,6 +3,11 @@
 package io.github.theprismsystem.romm.sync
 
 import io.github.theprismsystem.romm.RomMCredentials
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -10,6 +15,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
@@ -56,6 +62,30 @@ class RomMApiClientIntegrationTest {
         val platforms = api.listPlatforms()
         assertTrue(platforms.isNotEmpty())
         assertTrue(platforms.all { it.slug.isNotBlank() && it.fsSlug.isNotBlank() })
+    }
+
+    @Test
+    fun downloadsAFileFromAnyOffset() {
+        val file = listFiles(romId).first { it.sizeBytes > 1000 }
+        val start = api.openFile(file.id, file.name, 0).use { input -> ByteArray(1000).also { DataInputStream(input).readFully(it) } }
+        val later = api.openFile(file.id, file.name, 600).use { input -> ByteArray(400).also { DataInputStream(input).readFully(it) } }
+        assertArrayEquals(start.copyOfRange(600, 1000), later)
+        val end = api.openFile(file.id, file.name, file.sizeBytes - 10).use { it.readBytes() }
+        assertEquals(10, end.size)
+        val missing = runCatching { api.openFile(999_999, "missing.zip", 0) }.exceptionOrNull()
+        assertTrue("$missing", missing is RomMHttpException && missing.code == 404)
+    }
+
+    private class ServerFile(val id: Long, val name: String, val sizeBytes: Long)
+
+    private fun listFiles(romId: Long): List<ServerFile> {
+        val request = URL(System.getenv("ROMM_TEST_URL")!!.trimEnd('/') + "/api/roms/$romId").openConnection()
+        val login = "${System.getenv("ROMM_TEST_USER")}:${System.getenv("ROMM_TEST_PASSWORD")}"
+        request.setRequestProperty("Authorization", "Basic " + Base64.getEncoder().encodeToString(login.toByteArray()))
+        val rom = Json.parseToJsonElement(request.getInputStream().use { String(it.readBytes()) }).jsonObject
+        return rom.getValue("files").jsonArray.map { it.jsonObject }.map {
+            ServerFile(it.getValue("id").jsonPrimitive.long, it.getValue("file_name").jsonPrimitive.content, it.getValue("file_size_bytes").jsonPrimitive.long)
+        }
     }
 
     @Test
