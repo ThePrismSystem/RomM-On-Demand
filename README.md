@@ -268,7 +268,7 @@ Set `cache.disk.path` to a directory to keep downloaded blocks there, up to `cac
 {"cache": {"disk": {"path": "/path/to/directory", "max_size_mib": 16384}}}
 ```
 
-It is off by default. The engine only uses the `romm-cache-v1` folder inside that directory, deletes the data read longest ago when the limit is reached, and leaves 1 GiB of the drive free. Files that change on the server are downloaded again. Use a directory of its own for each engine instance.
+It is off by default. The engine only uses the `romm-cache-v1` folder inside that directory and leaves 1 GiB of the drive free. When the limit is reached, it first deletes data that was downloaded ahead and never read by a game, then what was read longest ago. A game that fits in the cache is stored whole and can replace all others. Files that change on the server are downloaded again. Use a directory of its own for each engine instance.
 
 Changing or clearing the path deletes the old `romm-cache-v1` folder, and `romm_engine_clear_disk_cache` empties the current one.
 

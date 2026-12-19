@@ -146,6 +146,157 @@ TEST_F(DiskCacheTest, FlushWaitsUntilBlocksOverTheLimitAreDeleted) {
         blocks += e.path().extension() == ".blk";
     EXPECT_EQ(blocks, 1u);
 }
+namespace {
+// Room for four blocks, next to a game of 25.
+class SmallDiskCache : public DiskCacheTest {
+  protected:
+    std::unique_ptr<DiskCache> small(std::uint64_t max = 16, DiskCache::FreeSpace free = {},
+                                     std::size_t pending = 64u << 20) {
+        auto cache = open(max, std::move(free), pending);
+        cache->attach(game);
+        return cache;
+    }
+    static void write(DiskCache& cache, std::initializer_list<std::uint64_t> blocks,
+                      std::uint64_t id = 8) {
+        for (auto b : blocks) {
+            cache.write(id, b, bytes("abcd"), tag, true);
+            cache.flush();
+        }
+    }
+    static std::vector<std::uint64_t> stored(DiskCache& cache, std::uint64_t id = 8) {
+        std::vector<std::uint64_t> out;
+        for (std::uint64_t b = 0; b < 25; ++b)
+            if (cache.contains(id, b))
+                out.push_back(b);
+        return out;
+    }
+    using Blocks = std::vector<std::uint64_t>;
+    using Rank = DiskCache::Rank;
+    DiskCache::Json game = {
+        {"file_id", 8}, {"size_bytes", 100}, {"updated_at", "2026-01-01T00:00:00"}};
+};
+} // namespace
+TEST_F(SmallDiskCache, DeletesWhatTheGameNeverReadFirst) {
+    auto cache = small();
+    write(*cache, {0, 1, 2, 3});
+    EXPECT_FALSE(cache->use(8, 0));
+    EXPECT_FALSE(cache->use(8, 2));
+    write(*cache, {4, 5, 6});
+    EXPECT_EQ(stored(*cache), (Blocks{0, 2, 5, 6}));
+}
+TEST_F(SmallDiskCache, KeepsWhatTheGameReadFromUnreadBlocks) {
+    auto cache = small();
+    write(*cache, {0, 1, 2, 3});
+    for (auto b : {1, 0, 2, 3})
+        cache->use(8, b);
+    write(*cache, {4});
+    EXPECT_EQ(stored(*cache), (Blocks{0, 1, 2, 3}));
+    EXPECT_TRUE(cache->use(8, 4));
+    write(*cache, {4});
+    EXPECT_EQ(stored(*cache), (Blocks{0, 2, 3, 4}));
+}
+TEST_F(SmallDiskCache, KeepsTheLaunchLongest) {
+    auto cache = small();
+    write(*cache, {0, 1, 2, 3});
+    for (auto b : {0, 1, 2})
+        cache->use(8, b, Rank::launch);
+    cache->use(8, 0); // doesn't lower it
+    cache->use(8, 3);
+    for (auto b : {4, 5}) {
+        cache->use(8, b);
+        write(*cache, {static_cast<std::uint64_t>(b)});
+    }
+    EXPECT_EQ(stored(*cache), (Blocks{0, 1, 2, 5}));
+}
+TEST_F(SmallDiskCache, RemembersWhatWasReadAcrossRestarts) {
+    {
+        auto cache = small();
+        write(*cache, {0, 1, 2, 3});
+        cache->use(8, 1);
+    }
+    {
+        // Also before the game is opened.
+        auto cache = open(4);
+        cache->flush();
+        EXPECT_EQ(cache->file_bytes(8), 4u);
+        cache->attach(game);
+        EXPECT_EQ(stored(*cache), (Blocks{1}));
+    }
+    auto cache = small(8);
+    write(*cache, {4, 5});
+    EXPECT_EQ(stored(*cache), (Blocks{1, 5}));
+}
+TEST_F(SmallDiskCache, RemembersWhatWasReadBeforeItWasStored) {
+    {
+        auto cache = small();
+        EXPECT_TRUE(cache->use(8, 2));
+        write(*cache, {2, 3});
+    }
+    auto cache = small(4);
+    cache->flush();
+    EXPECT_EQ(stored(*cache), (Blocks{2}));
+}
+TEST_F(SmallDiskCache, AGameThatFitsReplacesOthers) {
+    auto cache = small(12);
+    write(*cache, {0, 1, 2});
+    for (auto b : {0, 1, 2})
+        cache->use(8, b, Rank::launch);
+    cache->write(7, 0, bytes("abcd"), tag, true);
+    cache->write(7, 1, bytes("efgh"), tag, true);
+    cache->write(7, 2, bytes("ij"), tag, true);
+    cache->flush();
+    EXPECT_EQ(stored(*cache, 7), (Blocks{0, 1, 2}));
+    EXPECT_TRUE(stored(*cache).empty());
+}
+TEST_F(SmallDiskCache, ForgetsWhatWasReadOfAnotherVersion) {
+    auto cache = small(8);
+    write(*cache, {0, 1});
+    cache->use(8, 0);
+    cache->write(8, 0, bytes("ABCD"), "\"v2\"", true);
+    cache->write(8, 1, bytes("EFGH"), "\"v2\"", true);
+    cache->write(8, 2, bytes("IJKL"), "\"v2\"", true);
+    cache->flush();
+    EXPECT_EQ(stored(*cache), (Blocks{1, 2}));
+}
+TEST_F(SmallDiskCache, AFullQueueMakesRoomForWhatTheGameRead) {
+    std::promise<void> hold;
+    auto released = hold.get_future().share();
+    std::atomic<bool> waiting{false}, armed{false};
+    auto cache = small(
+        1024,
+        [&](const fs::path&) {
+            if (armed) {
+                waiting = true;
+                released.wait();
+            }
+            return 2ULL << 30;
+        },
+        12);
+    cache->flush();
+    armed = true;
+    cache->write(8, 0, bytes("abcd"), tag, true);
+    while (!waiting)
+        std::this_thread::yield();
+    cache->write(8, 1, bytes("abcd"), tag, true);
+    cache->write(8, 2, bytes("abcd"), tag, true);
+    EXPECT_FALSE(cache->use(8, 1)); // queued
+    EXPECT_TRUE(cache->use(8, 9));
+    cache->write(8, 9, bytes("abcd"), tag, false);
+    // Nothing left to drop: the game doesn't wait for the drive.
+    cache->use(8, 10);
+    cache->write(8, 10, bytes("abcd"), tag, false);
+    armed = false;
+    hold.set_value();
+    cache->flush();
+    EXPECT_EQ(stored(*cache), (Blocks{0, 1, 9}));
+}
+TEST_F(SmallDiskCache, IgnoresUseItCannotPlace) {
+    auto cache = small();
+    EXPECT_FALSE(cache->use(8, 25));
+    EXPECT_FALSE(cache->use(99, 0));
+    std::ofstream(entries().empty() ? dir / "x" : entries()[0] / "ranks") << "damaged";
+    EXPECT_TRUE(cache->use(8, 0));
+}
 TEST_F(DiskCacheTest, IgnoresHalfWrittenBlocks) {
     fs::path entry;
     {

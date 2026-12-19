@@ -925,6 +925,19 @@ TEST(StoredStreaming, RunsSkipBlocksInStorage) {
     EXPECT_EQ(s.cache.read(s.file, 0, 32), s.expected(0, 32));
     EXPECT_EQ(s.requested(), (std::vector<std::string>{"0-7", "16-31"}));
 }
+TEST(StoredStreaming, StoresWhatTheGameReadsFromRam) {
+    Stored s(400, 1024, 16);
+    s.cache.read(s.file, 0, 16);
+    s.cache.used(s.file, {0, 1, 2, 3});
+    s.disk.flush();
+    s.cache.fetch(s.file, 10, true);
+    s.disk.flush();
+    EXPECT_FALSE(s.disk.contains(7, 10));
+    s.cache.used(s.file, {10});
+    s.disk.flush();
+    EXPECT_TRUE(s.disk.contains(7, 10));
+    EXPECT_EQ(s.requested().size(), 2u);
+}
 TEST(StoredStreaming, ReadFallsBackWhenAStoredBlockVanished) {
     Stored s;
     s.cache.read(s.file, 0, 32);
