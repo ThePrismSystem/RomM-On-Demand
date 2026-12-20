@@ -20,6 +20,7 @@ import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.RomMNative
 import io.github.theprismsystem.romm.RomMRemoteGame
 import io.github.theprismsystem.romm.sync.RomMGameSession
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +48,18 @@ object RomMGameOverlay {
                     show(stats, if (RomMManager.host.streamingStats?.enabled == true) RomMNative.streamingPanel() else null)
                     delay(STATS_EVERY_MS)
                 }
+            }
+        }
+    }
+
+    /** The same on a screen without AndroidX's lifecycle. Cancel the job when the screen goes. */
+    @JvmStatic
+    fun addToPlain(activity: Activity): Job {
+        val stats = addViews(activity, remote = null)
+        return MainScope().launch {
+            while (true) {
+                show(stats, if (RomMManager.host.streamingStats?.enabled == true) RomMNative.streamingPanel() else null)
+                delay(STATS_EVERY_MS)
             }
         }
     }

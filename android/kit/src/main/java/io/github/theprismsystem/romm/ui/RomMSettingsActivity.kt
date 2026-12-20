@@ -18,7 +18,6 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
@@ -51,7 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sign-in, library status, save sync and cache settings for RomM. */
-class RomMSettingsActivity : AppCompatActivity() {
+class RomMSettingsActivity : RomMScreen() {
     private val prefs get() = RomMManager.prefs
     private var busy = false
     private var downloadJob: Job? = null
@@ -67,7 +66,6 @@ class RomMSettingsActivity : AppCompatActivity() {
     private lateinit var steps: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        RomMManager.host.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.romm_settings_activity)
         findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.romm_toolbar)

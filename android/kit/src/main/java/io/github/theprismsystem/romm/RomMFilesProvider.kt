@@ -88,7 +88,7 @@ class RomMFilesProvider : ContentProvider() {
             RomMFileAddress.Folder -> cursor.addRow(columns.map(::valueOfFolder))
             RomMFileAddress.Children -> if (RomMManager.isInitialized) {
                 RomMManager.gamePaths() // reads the stored list if that hasn't happened yet
-                for (file in RomMManager.catalog) cursor.addRow(columns.map { column -> valueOf(file, column) })
+                for (file in RomMManager.catalog.filter(RomMManager.host::isListed)) cursor.addRow(columns.map { column -> valueOf(file, column) })
             }
             null -> Unit
         }

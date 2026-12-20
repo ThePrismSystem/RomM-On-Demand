@@ -10,13 +10,11 @@ import android.view.ViewGroup.LayoutParams
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import io.github.theprismsystem.romm.R
-import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.sync.RomMGameSession
 import io.github.theprismsystem.romm.sync.RomMGameSession.Start
 import kotlinx.coroutines.launch
@@ -25,7 +23,7 @@ import kotlinx.coroutines.launch
  * Gets a game ready, with a question about its saves if there is one, and then opens the host's own
  * screen for it. For a host whose game runs in another process, or in a screen that can't ask.
  */
-class RomMPlayActivity : AppCompatActivity() {
+class RomMPlayActivity : RomMScreen() {
     companion object {
         private const val PATH = "romm.path"
         private const val GAME = "romm.game"
@@ -38,7 +36,6 @@ class RomMPlayActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (RomMManager.isInitialized) RomMManager.host.applyTheme(this)
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(PATH)
         val game = IntentCompat.getParcelableExtra(intent, GAME, Intent::class.java)

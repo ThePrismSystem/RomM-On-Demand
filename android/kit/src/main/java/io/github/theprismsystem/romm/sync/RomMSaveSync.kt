@@ -67,6 +67,7 @@ object RomMSaveSync {
     // their request by key, so a picker recreated with its screen still reaches it.
     private val requests = ConcurrentHashMap<String, PickerRequest>()
     private val hosts = ConcurrentHashMap<String, SavePickerHost>()
+    private val menuPickers = ConcurrentHashMap<String, Job>()
 
     @Volatile private var adapter: SaveAdapter? = null
     @Volatile private var lastUpload: Job? = null
@@ -125,16 +126,19 @@ object RomMSaveSync {
         return prefs.hasCredentials && (prefs.syncSaves || syncsStates()) && adapter?.target(path) != null
     }
 
-    /** Opens the save picker from the game's long-press menu, listing everything RomM has. */
-    fun openPicker(path: String, host: SavePickerHost) {
+    /**
+     * Opens the save picker from the game's long-press menu, listing everything RomM has. The job ends
+     * once the player has chosen and the choice is in place, or when there is nothing to choose.
+     */
+    fun openPicker(path: String, host: SavePickerHost): Job {
         val key = MENU_REQUEST + path
         hosts[key] = host
-        if (requests.containsKey(key)) {
+        menuPickers[key]?.takeIf { it.isActive }?.let { open ->
             show(key)
-            return
+            return open
         }
         toast(R.string.romm_saves_checking)
-        RomMManager.scope.launch {
+        return RomMManager.scope.launch {
             val prepared = runCatching { resolve(path)?.let { prepare(it, anytime = true) } }
                 .onFailure { report("Download", it) }.getOrNull() ?: return@launch
             val offer = prepared.offer ?: return@launch toast(R.string.romm_saves_nothing)
@@ -145,7 +149,7 @@ object RomMSaveSync {
             runCatching { transfers.withLock { apply(prepared, selection, gate) } }
                 .onSuccess { toast(R.string.romm_saves_applied) }
                 .onFailure { report("Download", it) }
-        }
+        }.also { menuPickers[key] = it }
     }
 
     private suspend fun pullBeforeBoot(path: String) {

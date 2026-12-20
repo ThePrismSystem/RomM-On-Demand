@@ -59,6 +59,12 @@ interface RomMHost {
      */
     fun learnGame(path: String) {}
 
+    /** Whether the folder of [RomMFilesProvider] holds this game; not if the device has it as well. */
+    fun isListed(file: RomMFile): Boolean = true
+
+    /** The context for a kit screen that Android starts with [base], for a host with a class loader for the kit. */
+    fun screenContext(base: Context): Context = base
+
     /** Applies the host's theme to a kit screen before it is created. */
     fun applyTheme(activity: AppCompatActivity) {}
 
