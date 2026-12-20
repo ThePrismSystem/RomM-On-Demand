@@ -51,7 +51,7 @@ object RomMCovers {
     private suspend fun refreshLocked(credentials: RomMCredentials, platformIds: List<Long>, relist: Boolean) {
         if (!RomMManager.host.downloadsAllCovers) return
         val api = RomMApiClient(credentials)
-        val listed = if (relist || !hasIndex()) {
+        val listed = if (RomMCoverPaths.shouldList(platformIds, relist, hasIndex())) {
             runCatching { api.listCovers(platformIds) }
                 .onFailure { Log.w(TAG, "Listing covers failed: ${it.message}") }
                 .getOrNull()

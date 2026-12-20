@@ -403,6 +403,15 @@ class CatalogAgeTest {
 }
 
 class RomMCoverPathsTest {
+    @Test
+    fun listsCoversOnceThePlatformsAreKnown() {
+        assertTrue(RomMCoverPaths.shouldList(listOf(7), relist = true, hasIndex = true))
+        assertTrue(RomMCoverPaths.shouldList(listOf(7), relist = false, hasIndex = false))
+        assertFalse(RomMCoverPaths.shouldList(listOf(7), relist = false, hasIndex = true))
+        assertFalse(RomMCoverPaths.shouldList(emptyList(), relist = true, hasIndex = true))
+        assertFalse(RomMCoverPaths.shouldList(emptyList(), relist = false, hasIndex = false))
+    }
+
     private val big = "/assets/romm/resources/roms/2/2/cover/big.png?ts=2026-12-17 17:43:33"
 
     @Test

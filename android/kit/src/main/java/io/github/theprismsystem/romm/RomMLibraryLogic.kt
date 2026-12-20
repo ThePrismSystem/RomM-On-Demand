@@ -299,6 +299,10 @@ object CatalogAge {
 
 /** RomM's cover images: where the server keeps them and what they're called on the device. */
 object RomMCoverPaths {
+    /** Whether to list RomM's covers (again). Without the platforms it would look like there are none. */
+    fun shouldList(platformIds: List<Long>, relist: Boolean, hasIndex: Boolean): Boolean =
+        platformIds.isNotEmpty() && (relist || !hasIndex)
+
     private val json = Json { ignoreUnknownKeys = true }
     private const val NOT_IN_URLS = "\"<>\\^`{|}#"
 
