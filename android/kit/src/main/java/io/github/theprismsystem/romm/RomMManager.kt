@@ -121,7 +121,7 @@ object RomMManager {
             } finally {
                 engineStarted.complete(Unit)
             }
-            onEngineStarted()
+            launch { onEngineStarted() } // uploads that a game shouldn't wait for
             if (prefs.hasCredentials && connect() &&
                 CatalogAge.isStale(prefs.lastCatalogSync, System.currentTimeMillis())
             ) {
@@ -227,12 +227,22 @@ object RomMManager {
      * reconnecting if already connected; otherwise an existing connection is kept.
      * [freshSignIn]: credentials the server rejects are forgotten, so the sign-in form returns.
      */
-    private suspend fun connectLocked(synchronize: Boolean, freshSignIn: Boolean = false): Boolean = engineLock.withLock {
-        if (connected && !synchronize) return@withLock true
+    private suspend fun connectLocked(synchronize: Boolean, freshSignIn: Boolean = false): Boolean {
+        val credentials = engineLock.withLock {
+            if (connected && !synchronize) return true
+            connectEngine(synchronize, freshSignIn) ?: return false
+        }
+        // Reading a large library takes seconds. A game that waits for the connection goes first.
+        engineLock.withLock { if (connected) readLibrary(credentials, synchronize) }
+        return true
+    }
+
+    /** Returns the credentials that worked, or null. */
+    private fun connectEngine(synchronize: Boolean, freshSignIn: Boolean): RomMCredentials? {
         val stored = prefs.credentials
         if (stored == null || !engineReady) {
             _status.value = RomMStatus.NotConfigured
-            return@withLock false
+            return null
         }
 
         _status.value = RomMStatus.SigningIn
@@ -251,7 +261,7 @@ object RomMManager {
             Log.e(TAG, "Signing in failed: $message")
             if (freshSignIn) prefs.credentials = null
             _status.value = RomMStatus.Failed(message, signInRejected = true)
-            return@withLock false
+            return null
         }
 
         startDownload()
@@ -260,11 +270,15 @@ object RomMManager {
             val message = RomMNative.resultString(result)
             Log.e(TAG, "Connecting failed: $message")
             _status.value = RomMStatus.Failed(message)
-            return@withLock false
+            return null
         }
 
         connected = true
         if (synchronize) prefs.lastCatalogSync = System.currentTimeMillis()
+        return credentials
+    }
+
+    private suspend fun readLibrary(credentials: RomMCredentials, synchronized: Boolean) {
         runCatching { RomMApiClient(credentials).listPlatforms() }
             .onSuccess {
                 tabsByFolder = RomMPlatforms.tabsByFolder(it, host.tabsBySlug)
@@ -272,12 +286,11 @@ object RomMManager {
                 libraryPlatformIds = RomMPlatforms.libraryPlatformIds(it, host.tabsBySlug.keys)
             }
             .onFailure { Log.w(TAG, "Listing platforms failed: ${it.message}") }
-        refreshListing()
+        if (files.isEmpty() || prefs.storedListing != currentListing()) refreshListing()
         markScanPending()
         _status.value = RomMStatus.Connected(catalog.size)
         requestRescan()
-        scope.launch { RomMCovers.refresh(credentials, libraryPlatformIds, relist = synchronize) }
-        true
+        scope.launch { RomMCovers.refresh(credentials, libraryPlatformIds, relist = synchronized) }
     }
 
     /**
@@ -433,9 +446,14 @@ object RomMManager {
             .onFailure { Log.e(TAG, "Unreadable catalog listing: ${it.message}") }
             .getOrNull() ?: return
         setFiles(parsed)
+        prefs.storedListing = null
         runCatching { File(rommDirectory(), "catalog.json").writeAtomically(RomMCatalog.encode(parsed).toByteArray()) }
+            .onSuccess { prefs.storedListing = currentListing() }
         pushKnownSizes()
     }
+
+    /** The engine's list only changes when it's downloaded, which other platforms also lead to. */
+    private fun currentListing() = "${prefs.lastCatalogSync} ${libraryPlatformIds.sorted()}"
 
     private fun storeTabs() {
         runCatching {

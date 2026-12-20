@@ -93,6 +93,11 @@ class RomMPrefs(context: Context) {
         get() = prefs.getLong(KEY_LAST_CATALOG_SYNC, 0)
         set(value) = prefs.edit().putLong(KEY_LAST_CATALOG_SYNC, value).apply()
 
+    /** Which library list is stored, see [RomMManager]; null if none is. */
+    var storedListing: String?
+        get() = prefs.getString(KEY_STORED_LISTING, null)
+        set(value) = prefs.edit().putString(KEY_STORED_LISTING, value).apply()
+
     /** How many bytes a game read the last time until it had loaded; null if that isn't known. */
     fun launchSize(fileId: Long): Long? = prefs.getLong(KEY_LAUNCH_SIZE + fileId, 0).takeIf { it > 0 }
 
@@ -145,5 +150,6 @@ class RomMPrefs(context: Context) {
         private const val KEY_LAUNCH_SIZE = "launch_size_"
         private const val KEY_LAST_SYNC = "last_sync"
         private const val KEY_LAST_CATALOG_SYNC = "last_catalog_sync"
+        private const val KEY_STORED_LISTING = "stored_listing"
     }
 }
