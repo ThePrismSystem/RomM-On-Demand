@@ -447,6 +447,13 @@ class RomMCoverPathsTest {
     }
 
     @Test
+    fun aSingleRomsCoverIsTheLargeOneIfItHasOne() {
+        assertEquals("/big.png", RomMCoverPaths.coverOfRom("""{"id":2,"path_cover_large":"/big.png","path_cover_small":"/small.png"}"""))
+        assertEquals("/small.png", RomMCoverPaths.coverOfRom("""{"id":2,"path_cover_large":"","path_cover_small":"/small.png"}"""))
+        assertEquals(null, RomMCoverPaths.coverOfRom("""{"id":2,"path_cover_large":null}"""))
+    }
+
+    @Test
     fun filesOfCoversNoLongerListedAreStale() {
         val covers = mapOf(2L to big)
         val current = RomMCoverPaths.fileName(2, big)

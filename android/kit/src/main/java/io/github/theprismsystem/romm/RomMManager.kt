@@ -74,6 +74,7 @@ object RomMManager {
     private val engineLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val linksSerializer = MapSerializer(String.serializer(), RomMGameLink.serializer())
+    private val tabsSerializer = MapSerializer(String.serializer(), String.serializer())
 
     private lateinit var appContext: Context
     lateinit var host: RomMHost
@@ -146,6 +147,12 @@ object RomMManager {
         val id = RomMPaths.fileId(path) ?: return null
         ensureLibraryLoaded()
         return files.firstOrNull { it.fileId == id }
+    }
+
+    /** The host's tab for a file's platform; null until the server's platforms have been listed once. */
+    fun tabOf(file: RomMFile): String? {
+        ensureLibraryLoaded()
+        return tabsByFolder[file.platformSlug]
     }
 
     /** The other files of a RomM ROM, such as its updates and DLC. */
@@ -261,6 +268,7 @@ object RomMManager {
         runCatching { RomMApiClient(credentials).listPlatforms() }
             .onSuccess {
                 tabsByFolder = RomMPlatforms.tabsByFolder(it, host.tabsBySlug)
+                storeTabs()
                 libraryPlatformIds = RomMPlatforms.libraryPlatformIds(it, host.tabsBySlug.keys)
             }
             .onFailure { Log.w(TAG, "Listing platforms failed: ${it.message}") }
@@ -429,6 +437,13 @@ object RomMManager {
         pushKnownSizes()
     }
 
+    private fun storeTabs() {
+        runCatching {
+            File(rommDirectory(), "platform-tabs.json")
+                .writeAtomically(json.encodeToString(tabsSerializer, tabsByFolder).toByteArray())
+        }
+    }
+
     private fun setFiles(all: List<RomMFile>) {
         files = all
         catalog = RomMCatalog.games(all, host::isSupportedFileName)
@@ -450,6 +465,12 @@ object RomMManager {
         runCatching {
             val stored = File(rommDirectory(), "game-links.json")
             if (stored.exists()) links = json.decodeFromString(linksSerializer, stored.readText())
+        }
+        runCatching {
+            val stored = File(rommDirectory(), "platform-tabs.json")
+            if (stored.exists() && tabsByFolder.isEmpty()) {
+                tabsByFolder = json.decodeFromString(tabsSerializer, stored.readText())
+            }
         }
         if (engineReady) pushKnownSizes()
         if (prefs.hasCredentials && _status.value == RomMStatus.NotConfigured) _status.value = RomMStatus.SigningIn

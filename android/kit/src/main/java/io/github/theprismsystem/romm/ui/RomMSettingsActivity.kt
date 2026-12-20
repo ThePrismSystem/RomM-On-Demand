@@ -267,7 +267,18 @@ class RomMSettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setUpStreamingStats() {
+        val setting = RomMManager.host.streamingStats ?: return
+        findViewById<View>(R.id.romm_streaming_stats_description).isVisible = true
+        findViewById<MaterialSwitch>(R.id.romm_streaming_stats).apply {
+            isVisible = true
+            isChecked = setting.enabled
+            setOnCheckedChangeListener { _, checked -> setting.enabled = checked }
+        }
+    }
+
     private fun setUpCache() {
+        setUpStreamingStats()
         findViewById<MaterialSwitch>(R.id.romm_record_trace).apply {
             isChecked = prefs.recordTrace
             setOnCheckedChangeListener { _, checked -> prefs.recordTrace = checked }

@@ -71,7 +71,7 @@ internal class SaveShelf(
     private fun folder(key: String, owner: Long) = File(shelf(), "$key/$owner")
 
     private fun states(target: SaveTarget): List<File> =
-        (1..adapter().stateSlots).mapNotNull { adapter().stateFile(target, it) }
+        adapter().slotNumbers.mapNotNull { adapter().stateFile(target, it) }
 
     private fun putAway(target: SaveTarget, to: File) {
         val saves = SaveSets.withoutLeftovers(adapter().saveMembers(target))

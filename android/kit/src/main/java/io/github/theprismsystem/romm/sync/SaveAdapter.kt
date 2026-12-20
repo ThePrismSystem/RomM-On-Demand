@@ -32,6 +32,9 @@ interface SaveAdapter {
     /** The number of save state slots synced; 0 when the host has no states to sync. */
     val stateSlots: Int get() = 0
 
+    /** The numbers of those slots. */
+    val slotNumbers: IntRange get() = 1..stateSlots
+
     /** The game at [path] if its saves sync with RomM; null for a game RomM doesn't have. */
     fun target(path: String): SaveTarget?
 
@@ -44,8 +47,14 @@ interface SaveAdapter {
     /** Whether an archive entry may be written for this game. */
     fun accepts(target: SaveTarget, entryName: String): Boolean
 
-    /** The save state file of a slot, from 1 to [stateSlots]. */
+    /** The save state file of one of the [slotNumbers]. */
     fun stateFile(target: SaveTarget, slot: Int): File? = null
+
+    /**
+     * The name a save state is uploaded under. It has to start with the target's key and end in the
+     * slot, as in `GAMEID.s03`.
+     */
+    fun stateName(target: SaveTarget, slot: Int): String = checkNotNull(stateFile(target, slot)).name
 
     /** The name the in-game save is uploaded under. */
     fun saveFileName(target: SaveTarget): String = "${target.baseName}.saves.zip"

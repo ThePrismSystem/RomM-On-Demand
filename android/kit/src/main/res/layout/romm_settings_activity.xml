@@ -330,6 +330,22 @@
                 android:text="@string/romm_storage_clear" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/romm_streaming_stats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/romm_streaming_stats"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/romm_streaming_stats_description"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/romm_streaming_stats_description"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:visibility="gone" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/romm_record_trace"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

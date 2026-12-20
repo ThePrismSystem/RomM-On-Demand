@@ -22,6 +22,7 @@ import io.github.theprismsystem.romm.R
 import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.StreamWait
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -58,14 +59,18 @@ class RomMLaunchBar @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (!RomMManager.isInitialized) return
-        val owner = findViewTreeLifecycleOwner() ?: return
-        watching = owner.lifecycleScope.launch {
-            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(RomMManager.launchProgress, RomMManager.streamWait, ::Pair)
-                    .collect { (progress, wait) -> show(progress, wait) }
-            }
+        val owner = findViewTreeLifecycleOwner()
+        // A NativeActivity has no lifecycle to follow; its bar watches for as long as it's attached.
+        watching = if (owner == null) {
+            MainScope().launch { watch() }
+        } else {
+            owner.lifecycleScope.launch { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } }
         }
     }
+
+    private suspend fun watch() =
+        combine(RomMManager.launchProgress, RomMManager.streamWait, ::Pair)
+            .collect { (progress, wait) -> show(progress, wait) }
 
     override fun onDetachedFromWindow() {
         watching?.cancel()

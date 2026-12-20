@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -323,13 +324,21 @@ object RomMCoverPaths {
         val root = json.parseToJsonElement(page).jsonObject
         val items = root.getValue("items").jsonArray
         val covers = items.mapNotNull { item ->
-            val rom = item.jsonObject
             // The small cover is about the size of a grid card.
-            val path = rom["path_cover_small"]?.jsonPrimitive?.contentOrNull
-            if (path.isNullOrEmpty()) null else rom.getValue("id").jsonPrimitive.long to path
+            coverOf(item.jsonObject, "path_cover_small")
+                ?.let { item.jsonObject.getValue("id").jsonPrimitive.long to it }
         }.toMap()
         return CoverPage(covers, items.size, root.getValue("total").jsonPrimitive.int)
     }
+
+    /** The large cover of one ROM as the API describes it, or the small one if that's all there is. */
+    fun coverOfRom(rom: String): String? {
+        val parsed = json.parseToJsonElement(rom).jsonObject
+        return coverOf(parsed, "path_cover_large") ?: coverOf(parsed, "path_cover_small")
+    }
+
+    private fun coverOf(rom: JsonObject, key: String): String? =
+        rom[key]?.jsonPrimitive?.contentOrNull?.ifEmpty { null }
 
     /** Downloaded cover files that no listed cover uses any more. */
     fun stale(existing: Set<String>, covers: Map<Long, String>): Set<String> =

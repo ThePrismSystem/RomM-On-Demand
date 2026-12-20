@@ -46,6 +46,10 @@ class RomMApiClient(private val credentials: RomMCredentials) {
         }
     }
 
+    /** Where one ROM's cover is on the server; null if it has none. */
+    fun coverPath(romId: Long): String? =
+        RomMCoverPaths.coverOfRom(String(request("GET", "/api/roms/$romId/simple")))
+
     fun downloadCover(coverPath: String): ByteArray = request("GET", RomMCoverPaths.encode(coverPath))
 
     fun listSaves(romId: Long): List<RemoteAsset> =

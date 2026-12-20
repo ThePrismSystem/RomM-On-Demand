@@ -15,8 +15,10 @@ import io.github.theprismsystem.romm.sync.SyncStateStore.Companion.stateKey
 import io.github.theprismsystem.romm.writeAtomically
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -67,6 +69,7 @@ object RomMSaveSync {
     private val hosts = ConcurrentHashMap<String, SavePickerHost>()
 
     @Volatile private var adapter: SaveAdapter? = null
+    @Volatile private var lastUpload: Job? = null
 
     /** Turns save sync on for the host; call once at startup, before RomM connects. */
     fun install(adapter: SaveAdapter) {
@@ -213,13 +216,20 @@ object RomMSaveSync {
     @JvmStatic
     fun afterExit(path: String) {
         RomMManager.stopStreaming(path)
-        RomMManager.scope.launch {
+        lastUpload = RomMManager.scope.launch {
             val target = resolve(path) ?: return@launch
             runCatching { transfers.withLock { push(target) } }
                 .onSuccess { remembered.clearPending(target) }
                 .onFailure { report("Upload", it) }
         }
     }
+
+    /**
+     * Waits up to [timeoutMs] for the upload that [afterExit] started, for a host whose process ends
+     * with the game. An upload that doesn't make it is done by [catchUp] the next time. Blocking.
+     */
+    fun awaitUpload(timeoutMs: Long): Boolean =
+        runBlocking { withTimeoutOrNull(timeoutMs) { lastUpload?.join() ?: Unit } } != null
 
     /** Uploads saves of games whose last session ended without an upload (killed, offline). */
     suspend fun catchUp() {
@@ -256,7 +266,7 @@ object RomMSaveSync {
     private fun allowed(target: SaveTarget): (String) -> Boolean =
         { name -> SaveSets.isSafeRelative(name) && requireAdapter().accepts(target, name) }
 
-    private fun slots(): IntRange = 1..(adapter?.stateSlots ?: 0)
+    private fun slots(): IntRange = adapter?.slotNumbers ?: IntRange.EMPTY
 
     private fun localSaveHash(target: SaveTarget): String? =
         shelf.entries(target).takeIf { it.isNotEmpty() }?.let { RomMHash.zipContents(it) }
@@ -307,12 +317,13 @@ object RomMSaveSync {
         for (state in offer.states) {
             val versions = RemoteSelection.statesInSlot(prepared.states, target.key, state.slot)
             val chosen = if (state.slot in selection.stateSlots) versions.firstOrNull { it.id == state.version.id } else null
-            val file = shelf.stateFile(target, state.slot) ?: continue
             val bytes = shelf.state(target, state.slot)
             val plan = SavePicker.plan(chosen, bytes?.let { RomMHash.file(it) }, versions)
             val download = plan.download
             if (offer.anytime && download == null) continue
-            if (plan.uploadLocalFirst && bytes != null) api.uploadState(target.romId, file.name, bytes)
+            if (plan.uploadLocalFirst && bytes != null) {
+                api.uploadState(target.romId, requireAdapter().stateName(target, state.slot), bytes)
+            }
             record(stateKey(target, state.slot), plan, download?.let { restoreState(target, state.slot, it.id, gate) })
         }
         RomMManager.prefs.lastSyncStatus = "${target.title} synced ${now()}"
@@ -408,13 +419,12 @@ object RomMSaveSync {
         if (syncsStates()) {
             val remote = RemoteSelection.newestStatesBySlot(api.listStates(target.romId), target.key)
             for (slot in slots()) {
-                val file = shelf.stateFile(target, slot) ?: continue
                 val bytes = shelf.state(target, slot) ?: continue
                 val local = RomMHash.file(bytes)
                 val key = stateKey(target, slot)
                 when (SyncDecision.decide(local, remote[slot]?.contentHash, remembered.synced(key))) {
                     SyncAction.UPLOAD, SyncAction.CONFLICT -> {
-                        api.uploadState(target.romId, file.name, bytes)
+                        api.uploadState(target.romId, requireAdapter().stateName(target, slot), bytes)
                         setSynced(key, local)
                     }
                     SyncAction.NOTHING -> setSynced(key, local)

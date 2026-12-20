@@ -49,6 +49,7 @@ object RomMCovers {
         refreshLock.withLock { refreshLocked(credentials, platformIds, relist) }
 
     private suspend fun refreshLocked(credentials: RomMCredentials, platformIds: List<Long>, relist: Boolean) {
+        if (!RomMManager.host.downloadsAllCovers) return
         val api = RomMApiClient(credentials)
         val listed = if (relist || !hasIndex()) {
             runCatching { api.listCovers(platformIds) }
@@ -86,6 +87,13 @@ object RomMCovers {
         if (!partial.renameTo(target)) partial.delete()
         target.takeIf { it.exists() }
     }.onFailure { Log.w(TAG, "Cover for ROM $romId failed: ${it.message}") }.getOrNull()
+
+    /** RomM's cover for a ROM straight from the server, not kept here; null if there is none. Blocking. */
+    fun fetch(romId: Long): ByteArray? {
+        val api = RomMApiClient(RomMManager.prefs.credentials ?: return null)
+        return runCatching { api.coverPath(romId)?.let(api::downloadCover) }
+            .onFailure { Log.w(TAG, "Cover for ROM $romId failed: ${it.message}") }.getOrNull()
+    }
 
     /** Part of the grid's cover cache key, so a game shows RomM's cover once RomM has one. */
     fun coverKey(romId: Long?): String = romId?.let { index()[it] } ?: ""
