@@ -76,7 +76,8 @@ class RomMFilesProvider : ContentProvider() {
 
     private fun fileAt(uri: Uri): RomMFile? {
         val game = RomMFileAddress.of(uri) as? RomMFileAddress.Game ?: return null
-        return if (RomMManager.isInitialized) RomMManager.fileForPath("${RomMPaths.PREFIX}${game.fileId}/") else null
+        val file = if (RomMManager.isInitialized) RomMManager.fileForPath("${RomMPaths.PREFIX}${game.fileId}/") else null
+        return file?.takeIf { RomMFileAddress.fits(it, uri.lastPathSegment.orEmpty().substringAfterLast('/')) }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {

@@ -41,6 +41,15 @@ sealed interface RomMFileAddress {
 
         fun documentId(file: RomMFile) = "${file.fileId}/${file.filename}"
 
+        /**
+         * Whether an address that ends in [name] is [file]'s. The name may be an old one, but some emulators
+         * also look for files beside a game, which have its name and another ending.
+         */
+        fun fits(file: RomMFile, name: String) =
+            name == file.fileId.toString() || extensionOf(name).equals(extensionOf(file.filename), ignoreCase = true)
+
+        private fun extensionOf(name: String) = name.substringAfterLast('.', "")
+
         /** Reads a `romm://` path, or an address of the provider. */
         fun of(uri: Uri): RomMFileAddress? = when {
             uri.scheme == "romm" -> RomMPaths.fileId(uri.toString())?.let(::Game)
