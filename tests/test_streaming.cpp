@@ -493,6 +493,39 @@ TEST(NativeStreaming, IntegrityMismatchInvalidatesFile) {
     EXPECT_THROW(f.cache.verify(f.file), StreamError);
     EXPECT_EQ(f.cache.stats()["cached_blocks"], 0);
 }
+// RomM gives an archive the hash of the game in it.
+TEST(NativeStreaming, HashOfAnArchivesContentIsNoMismatch) {
+    const std::string tar = std::string(257, 'x') + "ustar";
+    for (const std::string& start :
+         {std::string("PK\x03\x04"), std::string("7z\xBC\xAF\x27\x1C"), std::string("\x1F\x8B"),
+          std::string("BZh"), std::string("\xFD" "7zXZ\0", 6), tar}) {
+        const std::string data = start + std::string(20, 'x');
+        RomMApi api("https://example.invalid", "test", "test",
+                    [&](const std::string&, const std::map<std::string, std::string>& headers,
+                        const HttpOptions&) {
+                        const auto range = headers.at("Range").substr(6);
+                        const auto dash = range.find('-');
+                        const auto first = std::stoull(range.substr(0, dash)),
+                                   last = std::stoull(range.substr(dash + 1));
+                        HttpResponse r;
+                        r.status = 206;
+                        r.headers["etag"] = "\"v1\"";
+                        r.headers["content-range"] =
+                            "bytes " + range + "/" + std::to_string(data.size());
+                        r.body.assign(data.begin() + first, data.begin() + last + 1);
+                        return r;
+                    });
+        RequestScheduler scheduler;
+        BlockCache cache{api, scheduler, 4, 1024, 1, 0};
+        const Json file = {{"file_id", 3},
+                           {"filename", "game.bin"},
+                           {"size_bytes", data.size()},
+                           {"md5_hash", "00000000000000000000000000000000"}};
+        cache.read(file, 0, data.size());
+        EXPECT_FALSE(cache.verify(file)) << start;
+        EXPECT_GT(cache.stats()["cached_blocks"], 0) << start;
+    }
+}
 TEST(NativeStreaming, EvictsLeastRecentlyUsed) {
     Fixture f;
     BlockCache small(f.api, f.scheduler, 4, 4, 1, 0);

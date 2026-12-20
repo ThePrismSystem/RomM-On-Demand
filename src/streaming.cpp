@@ -2,6 +2,7 @@
 #include "disk_cache.hpp"
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 #include <thread>
 #include "crypto_backend.hpp"
 #ifndef ROMM_CRYPTO_MBEDTLS
@@ -719,6 +720,20 @@ BlockCache::Json BlockCache::snapshot() {
             {"files", per_file_stats_locked()}};
 }
 
+namespace {
+// The bytes that can tell an archive from other files.
+constexpr std::size_t archive_head_size = 262;
+
+// The kinds of archive RomM looks into: zip, 7z, gzip, bzip2, xz and tar.
+bool is_archive(const std::string& head) {
+    auto has = [&](std::size_t offset, std::string_view magic) {
+        return head.size() > offset && head.compare(offset, magic.size(), magic) == 0;
+    };
+    return has(0, "PK\x03\x04") || has(0, "7z\xBC\xAF\x27\x1C") || has(0, "\x1F\x8B") ||
+           has(0, "BZh") || has(0, std::string_view("\xFD" "7zXZ\0", 6)) || has(257, "ustar");
+}
+} // namespace
+
 bool BlockCache::verify(const Json& f) {
     auto id = f.at("file_id").get<std::uint64_t>(), size = f.at("size_bytes").get<std::uint64_t>();
     // Holds the lock only to look a block up: hashing a whole game takes seconds.
@@ -735,10 +750,14 @@ bool BlockCache::verify(const Json& f) {
     if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_md5(), nullptr) != 1)
         throw StreamError(StreamCode::integrity, "MD5 initialization failed");
 #endif
+    std::string head;
     for (std::uint64_t i = 0; i < size / block_size + (size % block_size != 0); ++i) {
         auto b = find(i);
         if (!b)
             return false;
+        if (head.size() < archive_head_size)
+            head.append(b->begin(),
+                        b->begin() + std::min(b->size(), archive_head_size - head.size()));
 #ifdef ROMM_CRYPTO_MBEDTLS
         if (!ctx.update(b->data(), b->size()))
 #else
@@ -769,6 +788,9 @@ bool BlockCache::verify(const Json& f) {
         actual += "0123456789abcdef"[digest[i] & 15];
     }
     if (actual != expected) {
+        // RomM gives an archive the hash of the game in it, which says nothing about the file.
+        if (is_archive(head))
+            return false;
         std::lock_guard<std::mutex> lock(mutex_);
         invalidate(id, StreamCode::integrity);
         throw StreamError(StreamCode::integrity, "MD5 mismatch");
