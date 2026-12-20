@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.DialogInterface
 import android.os.Bundle
 import android.text.format.Formatter
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -16,6 +17,7 @@ import androidx.fragment.app.DialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.serialization.json.Json
 import io.github.theprismsystem.romm.R
+import io.github.theprismsystem.romm.ui.forMaterialViews
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -27,7 +29,8 @@ class RomMSavePickerDialog : DialogFragment() {
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val offer = json.decodeFromString(SaveOffer.serializer(), requireArguments().getString(ARG_OFFER)!!)
-        val view = layoutInflater.inflate(R.layout.romm_save_picker_dialog, null)
+        val context = requireContext().forMaterialViews()
+        val view = LayoutInflater.from(context).inflate(R.layout.romm_save_picker_dialog, null)
         view.findViewById<TextView>(R.id.romm_saves_intro)
             .setText(if (offer.anytime) R.string.romm_saves_intro_anytime else R.string.romm_saves_intro)
 
@@ -45,7 +48,7 @@ class RomMSavePickerDialog : DialogFragment() {
 
         val states = view.findViewById<LinearLayout>(R.id.romm_saves_states)
         val boxes = offer.states.map { state ->
-            val box = CheckBox(requireContext()).apply {
+            val box = CheckBox(context).apply {
                 text = getString(R.string.romm_saves_slot, state.slot, label(state.version))
                 isChecked = offer.statesChecked
             }
@@ -60,7 +63,7 @@ class RomMSavePickerDialog : DialogFragment() {
             boxes.filter { it.first.isChecked }.map { it.second }.toSet(),
         )
 
-        return MaterialAlertDialogBuilder(requireContext())
+        return MaterialAlertDialogBuilder(context)
             .setTitle(offer.title)
             .setView(view)
             .setPositiveButton(R.string.romm_saves_use) { _, _ -> use(offer, selection()) }
@@ -86,7 +89,7 @@ class RomMSavePickerDialog : DialogFragment() {
             RomMSaveSync.answer(key, selection)
             return
         }
-        MaterialAlertDialogBuilder(requireActivity())
+        MaterialAlertDialogBuilder(requireActivity().forMaterialViews())
             .setTitle(R.string.romm_saves_replace_title)
             .setMessage(R.string.romm_saves_replace_message)
             .setPositiveButton(R.string.romm_saves_replace) { _, _ -> RomMSaveSync.answer(key, selection) }
@@ -96,7 +99,7 @@ class RomMSavePickerDialog : DialogFragment() {
     }
 
     private fun addChoice(group: RadioGroup, id: Long, text: String) {
-        group.addView(RadioButton(requireContext()).apply {
+        group.addView(RadioButton(group.context).apply {
             this.id = View.generateViewId()
             tag = id
             this.text = text
