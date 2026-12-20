@@ -19,19 +19,33 @@ internal class SaveShelf(
     /** Puts the game's saves and states in the host's folders, and those of another game away. */
     @Synchronized
     fun claim(target: SaveTarget) {
+        adapter().load(target)
         val owner = ownerOf(target)
-        if (owner != target.owner) putAway(target, folder(target.key, owner))
+        if (owner != target.owner) {
+            putAway(target, folder(target.key, owner))
+            adapter().store(target) // before the new owner is recorded, or it would get these saves
+        }
         remembered.update { it.copy(inPlace = it.inPlace + (target.key to target.owner)) }
         if (remembered.read().inPlace[target.key] != target.owner) {
             putBack(target, folder(target.key, owner))
+            adapter().store(target)
             throw IOException("Could not record whose saves are in place")
         }
         putBack(target, shelved(target))
+        adapter().store(target)
     }
 
-    /** Keeps saves from being moved while [action] works on them. */
+    /** Reads the saves from where the host keeps them, if that is somewhere else than in its folders. */
     @Synchronized
-    fun <T> exclusively(action: () -> T): T = action()
+    fun load(target: SaveTarget) = adapter().load(target)
+
+    /** Lets [action] change the game's saves, wherever they are. */
+    @Synchronized
+    fun change(target: SaveTarget, action: () -> Unit) {
+        adapter().load(target)
+        action()
+        adapter().store(target)
+    }
 
     /** The folder the names of the game's save files are relative to. */
     fun root(target: SaveTarget): File =

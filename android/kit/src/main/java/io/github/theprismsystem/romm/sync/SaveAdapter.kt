@@ -58,4 +58,14 @@ interface SaveAdapter {
 
     /** The name the in-game save is uploaded under. */
     fun saveFileName(target: SaveTarget): String = "${target.baseName}.saves.zip"
+
+    /**
+     * For a host whose saves aren't plain files, such as in a folder that was picked through Android's
+     * document system: copies the game's saves to where [saveMembers] and [stateFile] say they are.
+     * Called before they are read or replaced.
+     */
+    fun load(target: SaveTarget) {}
+
+    /** Copies them back, with what was removed. Called after they were replaced or moved. */
+    fun store(target: SaveTarget) {}
 }

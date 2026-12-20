@@ -4,12 +4,14 @@ package io.github.theprismsystem.romm.sync
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -193,5 +195,53 @@ class SaveShelfTest {
         SaveShelf({ File(temp.root, "RomM/shelf") }, { nested }, store).claim(hack)
         assertTrue(card("GXXE01").isDirectory)
         assertEquals(emptyList<String>(), card("GXXE01").list()!!.toList())
+    }
+
+    /** Keeps its saves where files can't reach, so it works on copies of them. */
+    private inner class CopyingHost : SaveAdapter by Host() {
+        var kept = emptyMap<String, String>()
+        var full = false
+
+        override fun load(target: SaveTarget) {
+            saveMembers(target).forEach { it.file.delete() }
+            kept.forEach { (name, text) -> write(File(saveRoot(target), name), text) }
+        }
+
+        override fun store(target: SaveTarget) {
+            if (full) throw IOException("No space left")
+            kept = saveMembers(target).associate { it.name to it.file.readText() }
+        }
+    }
+
+    @Test
+    fun swapsTheSavesOfAHostThatCopiesThem() {
+        val copying = CopyingHost()
+        val shelf = SaveShelf({ File(temp.root, "RomM/shelf") }, { copying }, store)
+        shelf.claim(original)
+        copying.kept = mapOf("card/GXXE01.gci" to "original")
+
+        shelf.claim(hack)
+        assertEquals(emptyMap<String, String>(), copying.kept)
+        copying.kept = mapOf("card/GXXE01.gci" to "hack")
+
+        shelf.claim(original)
+        assertEquals(mapOf("card/GXXE01.gci" to "original"), copying.kept)
+    }
+
+    @Test
+    fun keepsOwnersApartWhenSavesCannotBeCopiedBack() {
+        val copying = CopyingHost()
+        val shelf = SaveShelf({ File(temp.root, "RomM/shelf") }, { copying }, store)
+        shelf.claim(original)
+        copying.kept = mapOf("card/GXXE01.gci" to "original")
+
+        copying.full = true
+        assertThrows(IOException::class.java) { shelf.claim(hack) }
+        copying.full = false
+
+        shelf.claim(hack)
+        assertEquals(emptyMap<String, String>(), copying.kept)
+        shelf.claim(original)
+        assertEquals(mapOf("card/GXXE01.gci" to "original"), copying.kept)
     }
 }

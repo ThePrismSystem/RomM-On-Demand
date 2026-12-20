@@ -276,6 +276,7 @@ object RomMSaveSync {
 
     /** RomM's lists for the game, and what the picker would offer from them. */
     private fun prepare(target: SaveTarget, anytime: Boolean): Prepared {
+        shelf.load(target)
         val api = client()
         val prefs = RomMManager.prefs
         val saves = if (prefs.syncSaves) RemoteSelection.savesNewestFirst(api.listSaves(target.romId), names(target)) else emptyList()
@@ -299,6 +300,7 @@ object RomMSaveSync {
         val api = client()
         val target = prepared.target
         val offer = prepared.offer ?: return
+        shelf.load(target)
 
         if (offer.saves.isNotEmpty()) {
             val entries = shelf.entries(target)
@@ -333,7 +335,7 @@ object RomMSaveSync {
     private fun restoreSaves(target: SaveTarget, id: Long, gate: BootGate): String {
         val entries = SaveArchive.read(client().downloadSave(id))
         writeBeforeBoot(gate) {
-            shelf.exclusively {
+            shelf.change(target) {
                 check(SaveSets.apply(shelf.root(target), shelf.members(target), entries, allowed(target))) {
                     "RomM's save doesn't fit this game"
                 }
@@ -345,7 +347,7 @@ object RomMSaveSync {
 
     private fun restoreState(target: SaveTarget, slot: Int, id: Long, gate: BootGate): String {
         val bytes = client().downloadState(id)
-        writeBeforeBoot(gate) { shelf.exclusively { shelf.stateFile(target, slot)!!.writeAtomically(bytes) } }
+        writeBeforeBoot(gate) { shelf.change(target) { shelf.stateFile(target, slot)!!.writeAtomically(bytes) } }
         return RomMHash.file(bytes)
     }
 
@@ -396,6 +398,7 @@ object RomMSaveSync {
     }
 
     private fun push(target: SaveTarget) {
+        shelf.load(target)
         val api = client()
         val prefs = RomMManager.prefs
         var conflict = false
