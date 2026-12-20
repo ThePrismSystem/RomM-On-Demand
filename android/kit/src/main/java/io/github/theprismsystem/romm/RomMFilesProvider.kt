@@ -7,14 +7,19 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract.Document
 import android.system.ErrnoException
 import android.system.OsConstants
+import androidx.core.os.bundleOf
+import io.github.theprismsystem.romm.sync.GameProcesses
+import io.github.theprismsystem.romm.sync.RomMGameSession
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.FileNotFoundException
@@ -41,7 +46,33 @@ class RomMFilesProvider : ContentProvider() {
         )
     }
 
+    private val processes = GameProcesses<IBinder>()
+
     override fun onCreate() = true
+
+    /** What [RomMRemoteGame] asks for from the game's process. */
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (!RomMManager.isInitialized) return null
+        val process = extras?.getBinder(RomMRemoteGame.PROCESS)
+        when (method) {
+            RomMRemoteGame.BEGIN -> begin(process ?: return null)
+            RomMRemoteGame.RESTARTING -> processes.restarting(process ?: return null)
+            RomMRemoteGame.FRAME_SHOWN -> RomMNative.frameShown()
+            RomMRemoteGame.OVERLAY -> {
+                val stats = if (RomMManager.host.streamingStats?.enabled == true) RomMNative.streamingPanel() else null
+                val state = OverlayState(RomMManager.launchProgress.value, RomMManager.streamWait.value, stats)
+                return bundleOf(RomMRemoteGame.NUMBERS to state.numbers(), RomMRemoteGame.STATS to state.stats)
+            }
+        }
+        return null
+    }
+
+    private fun begin(process: IBinder) {
+        processes.began(process, RomMGameSession.playingPath ?: return)
+        val onEnd = IBinder.DeathRecipient { processes.ended(process)?.let(RomMGameSession::stopped) }
+        // Throws if the process is gone already.
+        runCatching { process.linkToDeath(onEnd, 0) }.onFailure { onEnd.binderDied() }
+    }
 
     private fun fileAt(uri: Uri): RomMFile? {
         val game = RomMFileAddress.of(uri) as? RomMFileAddress.Game ?: return null

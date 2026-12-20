@@ -274,6 +274,11 @@ JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_closeFile(J
   delete reinterpret_cast<RomM::OpenFile*>(handle);
 }
 
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_frameShown(JNIEnv*, jclass)
+{
+  RomM::FrameShown();
+}
+
 JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_quitGame(JNIEnv*, jclass)
 {
   RomM::QuitGame();

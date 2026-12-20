@@ -2,6 +2,7 @@
 
 package io.github.theprismsystem.romm.ui
 
+import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.ContextThemeWrapper
@@ -14,10 +15,16 @@ import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.theprismsystem.romm.OverlayState
 import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.RomMNative
+import io.github.theprismsystem.romm.RomMRemoteGame
 import io.github.theprismsystem.romm.sync.RomMGameSession
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import com.google.android.material.R as MaterialR
 
@@ -33,10 +40,37 @@ object RomMGameOverlay {
         if (!RomMManager.isInitialized) return
         RomMGameSession.attach(activity)
 
+        val stats = addViews(activity, remote = null)
+        activity.lifecycleScope.launch {
+            activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    show(stats, if (RomMManager.host.streamingStats?.enabled == true) RomMNative.streamingPanel() else null)
+                    delay(STATS_EVERY_MS)
+                }
+            }
+        }
+    }
+
+    /** The same over a game in a process of its own, for as long as that process runs. */
+    @JvmStatic
+    fun addTo(activity: Activity, game: RomMRemoteGame) {
+        val scope = MainScope()
+        val states = game.overlay.shareIn(scope, SharingStarted.Eagerly, replay = 1)
+        val stats = addViews(activity, states)
+        scope.launch { states.collect { show(stats, it.stats) } }
+    }
+
+    private fun show(view: TextView, text: String?) {
+        view.isVisible = !text.isNullOrEmpty()
+        view.text = text
+    }
+
+    /** Returns the view for the stats. */
+    private fun addViews(activity: Activity, remote: Flow<OverlayState>?): TextView {
         val context = ContextThemeWrapper(activity, MaterialR.style.Theme_Material3_Dark_NoActionBar)
         val overlay = FrameLayout(context)
         activity.addContentView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        RomMLaunchBar.addTo(overlay)
+        RomMLaunchBar.addTo(overlay, remote)
 
         val padding = (STATS_PADDING_DP * context.resources.displayMetrics.density).toInt()
         val stats = TextView(context).apply {
@@ -48,15 +82,6 @@ object RomMGameOverlay {
             setPadding(padding, padding, padding, padding)
         }
         overlay.addView(stats, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
-        activity.lifecycleScope.launch {
-            activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    val text = if (RomMManager.host.streamingStats?.enabled == true) RomMNative.streamingPanel() else null
-                    stats.isVisible = !text.isNullOrEmpty()
-                    stats.text = text
-                    delay(STATS_EVERY_MS)
-                }
-            }
-        }
+        return stats
     }
 }

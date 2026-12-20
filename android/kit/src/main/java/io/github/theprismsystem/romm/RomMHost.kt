@@ -2,7 +2,9 @@
 
 package io.github.theprismsystem.romm
 
+import android.content.Context
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.R as MaterialR
 import java.io.File
 
 /** Whether the host shows [RomMNative.streamingPanel] over a game. */
@@ -51,6 +53,15 @@ interface RomMHost {
     /** Whether the host can play a file with this name. */
     fun isSupportedFileName(name: String): Boolean
 
+    /**
+     * For a host that tells games apart by something in the file: reads it, before the saves of the
+     * game at [path] are looked up. A game in RomM can be read by then. Blocking.
+     */
+    fun learnGame(path: String) {}
+
     /** Applies the host's theme to a kit screen before it is created. */
     fun applyTheme(activity: AppCompatActivity) {}
+
+    /** The theme of the kit's dialogs on a screen that has no Material theme. */
+    fun materialTheme(context: Context): Int = MaterialR.style.Theme_Material3_DayNight_NoActionBar
 }

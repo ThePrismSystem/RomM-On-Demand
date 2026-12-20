@@ -59,6 +59,9 @@ object RomMNative {
 
     @JvmStatic external fun closeFile(handle: Long)
 
+    /** For a host whose native code can't tell the engine about the game's first frame itself. */
+    @JvmStatic external fun frameShown()
+
     /** Ends the reads that wait for the server and fails those that follow, so a game can be stopped. */
     @JvmStatic external fun quitGame()
 

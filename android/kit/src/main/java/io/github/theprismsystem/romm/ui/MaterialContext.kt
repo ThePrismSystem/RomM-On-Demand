@@ -6,6 +6,7 @@ import android.content.Context
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import com.google.android.material.R
+import io.github.theprismsystem.romm.RomMManager
 
 /** This context for Material views, with a theme of its own if the host's isn't a Material one. */
 internal fun Context.forMaterialViews(): Context {
@@ -16,7 +17,7 @@ internal fun Context.forMaterialViews(): Context {
 }
 
 private class MaterialContext(host: Context) :
-    ContextThemeWrapper(host, host.resources.newTheme().apply { applyStyle(R.style.Theme_Material3_DayNight_NoActionBar, true) }) {
+    ContextThemeWrapper(host, host.resources.newTheme().apply { applyStyle(RomMManager.host.materialTheme(host), true) }) {
     /** The host's own inflater would create its kind of views, which don't know Material's colors. */
     private val inflater by lazy { LayoutInflater.from(applicationContext).cloneInContext(this) }
 

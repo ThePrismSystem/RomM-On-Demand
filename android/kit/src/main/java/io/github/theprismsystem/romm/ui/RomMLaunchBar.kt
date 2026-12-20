@@ -18,12 +18,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import io.github.theprismsystem.romm.LaunchProgress
+import io.github.theprismsystem.romm.OverlayState
 import io.github.theprismsystem.romm.R
 import io.github.theprismsystem.romm.RomMManager
 import io.github.theprismsystem.romm.StreamWait
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** A slim bar over the game's screen while a streamed game loads or waits for its data; hidden otherwise. */
@@ -38,6 +41,9 @@ class RomMLaunchBar @JvmOverloads constructor(
     }
     private val bar = LinearProgressIndicator(context).apply { max = PROGRESS_MAX }
     private var watching: Job? = null
+
+    /** Where the bar gets its state from if the game runs in a process without [RomMManager]. */
+    internal var remote: Flow<OverlayState>? = null
 
     init {
         orientation = VERTICAL
@@ -58,7 +64,7 @@ class RomMLaunchBar @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!RomMManager.isInitialized) return
+        if (remote == null && !RomMManager.isInitialized) return
         val owner = findViewTreeLifecycleOwner()
         // A NativeActivity has no lifecycle to follow; its bar watches for as long as it's attached.
         watching = if (owner == null) {
@@ -68,9 +74,10 @@ class RomMLaunchBar @JvmOverloads constructor(
         }
     }
 
-    private suspend fun watch() =
-        combine(RomMManager.launchProgress, RomMManager.streamWait, ::Pair)
-            .collect { (progress, wait) -> show(progress, wait) }
+    private suspend fun watch() {
+        val states = remote?.map { it.progress to it.wait } ?: combine(RomMManager.launchProgress, RomMManager.streamWait, ::Pair)
+        states.collect { (progress, wait) -> show(progress, wait) }
+    }
 
     override fun onDetachedFromWindow() {
         watching?.cancel()
@@ -120,11 +127,13 @@ class RomMLaunchBar @JvmOverloads constructor(
         private const val BACKGROUND = 0xCC000000.toInt()
 
         /** Puts the bar at the bottom of a game's screen. It shows and hides itself. */
-        fun addTo(screen: FrameLayout) {
+        fun addTo(screen: FrameLayout) = addTo(screen, remote = null)
+
+        internal fun addTo(screen: FrameLayout, remote: Flow<OverlayState>?) {
             val density = screen.resources.displayMetrics.density
             val margin = (MARGIN_DP * density).toInt()
             screen.addView(
-                RomMLaunchBar(screen.context),
+                RomMLaunchBar(screen.context).also { it.remote = remote },
                 FrameLayout.LayoutParams(
                     (WIDTH_DP * density).toInt(),
                     ViewGroup.LayoutParams.WRAP_CONTENT,

@@ -24,10 +24,16 @@ sealed interface RomMFileAddress {
         private const val CHILDREN = "children"
         private const val AUTHORITY_SUFFIX = ".romm"
 
-        private fun authority(context: Context) = context.packageName + AUTHORITY_SUFFIX
+        internal fun authority(context: Context) = context.packageName + AUTHORITY_SUFFIX
 
         fun uriOf(context: Context, file: RomMFile): Uri = Uri.Builder().scheme("content").authority(authority(context))
             .appendPath(file.fileId.toString()).appendPath(file.filename).build()
+
+        /** The address of the game at a `romm://` path, whatever the name in it. */
+        fun uriOf(context: Context, path: String): Uri? = RomMPaths.fileId(path)?.let { fileId ->
+            Uri.Builder().scheme("content").authority(authority(context))
+                .appendPath(fileId.toString()).appendPath(path.substringAfterLast('/')).build()
+        }
 
         /** The folder with all games, for an emulator that searches folders of Android's document system. */
         fun folderUri(context: Context): Uri =
