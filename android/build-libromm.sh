@@ -62,7 +62,8 @@ assert s.count(needle) == 1, "curl portfile layout changed"
 f.write_text(s.replace(needle, needle + '\n        -DCURL_CA_BUNDLE=none\n        -DCURL_CA_PATH=none\n        -DCURL_CA_FALLBACK=OFF'))
 PY
 
-"$VCPKG_ROOT/vcpkg" install \
+# Not in manifest mode, which a vcpkg.json of the host app would turn on.
+"$VCPKG_ROOT/vcpkg" install --classic \
   "curl[core,openssl]:$triplet" "openssl:$triplet" "sqlite3:$triplet" "nlohmann-json:$triplet" \
   --overlay-ports="$overlay" --x-install-root="$deps"
 
@@ -72,6 +73,7 @@ cmake -S "$engine" -B "$work/engine" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
   -DROMM_BUILD_TESTS=OFF -DROMM_BUILD_TOOLS=OFF \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_MANIFEST_MODE=OFF \
   -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
   -DVCPKG_TARGET_TRIPLET="$triplet" -DVCPKG_INSTALLED_DIR="$deps" \
   -DVCPKG_OVERLAY_PORTS="$overlay" -DANDROID_ABI="$abi" \
