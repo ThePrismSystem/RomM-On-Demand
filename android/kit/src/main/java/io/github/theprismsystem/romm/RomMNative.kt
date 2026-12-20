@@ -49,6 +49,19 @@ object RomMNative {
      */
     @JvmStatic external fun launchProgress(): LongArray?
 
+    /** Opens a game by its `romm://` path. Returns a handle for the next functions, or 0 if that fails. */
+    @JvmStatic external fun openFile(path: String): Long
+
+    @JvmStatic external fun fileSize(handle: Long): Long
+
+    /** Returns the number of bytes read, which is lower than [size] at the end of the file or after an error. */
+    @JvmStatic external fun readFile(handle: Long, offset: Long, size: Int, data: ByteArray): Int
+
+    @JvmStatic external fun closeFile(handle: Long)
+
+    /** Ends the reads that wait for the server and fails those that follow, so a game can be stopped. */
+    @JvmStatic external fun quitGame()
+
     /** The game of the last [prefetchFile] has stopped. Its reads waited for the server until here. */
     @JvmStatic external fun endGame()
 

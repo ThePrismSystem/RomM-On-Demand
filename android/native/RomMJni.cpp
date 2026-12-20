@@ -3,6 +3,7 @@
 // Exposes the RomM-On-Demand engine (libromm.so) to the kit's Kotlin side
 // (io.github.theprismsystem.romm.RomMNative). Streaming itself lives in RomMEngine.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -239,6 +240,43 @@ JNIEXPORT jlongArray JNICALL Java_io_github_theprismsystem_romm_RomMNative_launc
   if (result)
     env->SetLongArrayRegion(result, 0, static_cast<jsize>(values.size()), values.data());
   return result;
+}
+
+JNIEXPORT jlong JNICALL Java_io_github_theprismsystem_romm_RomMNative_openFile(JNIEnv* env, jclass,
+                                                                               jstring path)
+{
+  return reinterpret_cast<jlong>(RomM::OpenFile::Open(FromJString(env, path)).release());
+}
+
+JNIEXPORT jlong JNICALL Java_io_github_theprismsystem_romm_RomMNative_fileSize(JNIEnv*, jclass,
+                                                                               jlong handle)
+{
+  return static_cast<jlong>(reinterpret_cast<RomM::OpenFile*>(handle)->Size());
+}
+
+JNIEXPORT jint JNICALL Java_io_github_theprismsystem_romm_RomMNative_readFile(
+    JNIEnv* env, jclass, jlong handle, jlong offset, jint size, jbyteArray data)
+{
+  jbyte* bytes = env->GetByteArrayElements(data, nullptr);
+  if (!bytes)
+    return 0;
+  const jint wanted = std::min(size, env->GetArrayLength(data));
+  const std::size_t read = reinterpret_cast<RomM::OpenFile*>(handle)->Read(
+      static_cast<std::uint64_t>(offset), reinterpret_cast<std::uint8_t*>(bytes),
+      static_cast<std::size_t>(wanted));
+  env->ReleaseByteArrayElements(data, bytes, 0);
+  return static_cast<jint>(read);
+}
+
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_closeFile(JNIEnv*, jclass,
+                                                                               jlong handle)
+{
+  delete reinterpret_cast<RomM::OpenFile*>(handle);
+}
+
+JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_quitGame(JNIEnv*, jclass)
+{
+  RomM::QuitGame();
 }
 
 JNIEXPORT void JNICALL Java_io_github_theprismsystem_romm_RomMNative_endGame(JNIEnv*, jclass)
