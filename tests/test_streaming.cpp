@@ -545,6 +545,26 @@ TEST(NativeStreaming, GivesMemoryBackWhenOtherAppsNeedIt) {
         return device.cached() == 400;
     }));
 }
+TEST(NativeStreaming, CountsTheCacheAsItWasWhenMemoryWasMeasured) {
+    Wide f(4000, 4000);
+    f.cache.minimum_size = 8;
+    auto cached = [&] { return f.cache.stats()["cached_bytes"].get<std::uint64_t>(); };
+    f.cache.read(f.file, 0, 40);
+    std::atomic_bool grew{false};
+    // 300 bytes are free, less what the cache holds. The cache grows from 40 to 200 bytes after
+    // the measurement and before the watcher uses it.
+    f.cache.keep_free(
+        100,
+        [&]() -> std::optional<std::uint64_t> {
+            const std::uint64_t left = 300 - std::min<std::uint64_t>(300, cached());
+            if (!grew.exchange(true))
+                f.cache.read(f.file, 40, 160);
+            return left;
+        },
+        std::chrono::minutes(1));
+    ASSERT_TRUE(soon([&] { return f.cache.limit() != 4000; }));
+    EXPECT_EQ(f.cache.limit(), 200u);
+}
 TEST(NativeStreaming, StopsGrowingBeforeMemoryRunsOut) {
     Wide f(4000, 4000);
     Device device(f.cache, 300);
@@ -553,8 +573,9 @@ TEST(NativeStreaming, StopsGrowingBeforeMemoryRunsOut) {
     ASSERT_TRUE(soon([&] { return f.cache.limit() == 200; }));
     f.cache.read(f.file, 40, 800);
     EXPECT_LE(device.cached(), 200u);
+    // A measurement taken while the cache grew can be a little low until the next one.
+    EXPECT_TRUE(soon([&] { return f.cache.capacity() == 200u; }));
     EXPECT_EQ(f.cache.file_stats(7)["max_cached_bytes"], 200);
-    EXPECT_EQ(f.cache.capacity(), 200u);
 }
 TEST(NativeStreaming, KeepsALittleWhenMemoryIsShort) {
     Wide f(400);
