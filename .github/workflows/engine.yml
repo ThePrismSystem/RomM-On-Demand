@@ -154,8 +154,9 @@ jobs:
         run: |
           ci/install-linux-deps.sh
           ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      # With the fuzz targets, so that clang-tidy knows how to compile them too.
       - name: Write the compile commands
-        run: cmake --preset ci-clang-shared
+        run: cmake --preset ci-clang-shared -DROMM_BUILD_FUZZERS=ON
       # A branch for upstream is compared with upstream main, not with the fork's main.
       - name: Compare a branch for upstream with upstream main
         if: env.CHECK_REF != ''

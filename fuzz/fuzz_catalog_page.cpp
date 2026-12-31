@@ -64,11 +64,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     {
         romm::Catalog catalog(path);
         catalog.initialize();
-        bool synchronized = false;
+        bool synchronized = true;
         try {
             romm::synchronize_catalog(catalog, api);
-            synchronized = true;
         } catch (const std::exception&) {
+            synchronized = false; // the engine rejected the answers
         }
         if (synchronized)
             for (const auto& file : catalog.list_files())
