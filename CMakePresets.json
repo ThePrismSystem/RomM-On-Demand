@@ -78,7 +78,7 @@
         },
         {
             "name": "ci-asan",
-            "displayName": "Clang, address and undefined-behavior sanitizers",
+            "displayName": "GCC, address and undefined-behavior sanitizers",
             "inherits": "ci-gcc",
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",

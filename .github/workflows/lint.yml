@@ -34,11 +34,9 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
-      # Upstream's own workflows have info-level shellcheck notes; warnings and errors fail.
+      # SC2094 is a note in upstream's validator-updates.yml, which the fork doesn't change.
       - name: Lint the workflows
-        env:
-          SHELLCHECK_OPTS: --severity=warning
-        run: '"$RUNNER_TEMP/actionlint"'
+        run: '"$RUNNER_TEMP/actionlint" -ignore SC2094'
 
   zizmor:
     name: zizmor
@@ -53,7 +51,11 @@ jobs:
       - name: Audit the workflows
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --min-severity medium .github/workflows/engine.yml .github/workflows/fork.yml .github/workflows/lint.yml
+        # Upstream's release workflows come unchanged from upstream; every other workflow is audited.
+        run: |
+          mapfile -t workflows < <(find .github/workflows -name '*.yml' \
+            ! -name engine-sdks.yml ! -name engine-updates.yml ! -name validator-updates.yml | sort)
+          zizmor --min-severity medium "${workflows[@]}"
 
   gitleaks:
     name: gitleaks
@@ -99,6 +101,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install the Python tools
+        run: ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
       - name: Test the CI scripts
         run: python3 -I -m unittest discover -s ci/tests -v
       - name: Check the CI shell scripts

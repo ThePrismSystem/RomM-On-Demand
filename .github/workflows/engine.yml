@@ -39,7 +39,7 @@ jobs:
           git fetch --no-tags https://github.com/joonboi/RomM-On-Demand.git main
           upstream=$(git rev-parse FETCH_HEAD)
           git fetch --no-tags origin "$CHECK_REF"
-          python3 -I ci/upstream_guard.py FETCH_HEAD --upstream "$upstream" --fork-main origin/main
+          python3 -I ci/upstream_guard.py FETCH_HEAD --upstream "$upstream" --fork-main origin/main --upstream-bound
 
   linux:
     name: linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
@@ -138,6 +138,12 @@ jobs:
           ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
       - name: Write the compile commands
         run: cmake --preset ci-clang-shared
+      # A branch for upstream is compared with upstream main, not with the fork's main.
+      - name: Compare a branch for upstream with upstream main
+        if: env.CHECK_REF != ''
+        run: |
+          git fetch --no-tags https://github.com/joonboi/RomM-On-Demand.git main:refs/remotes/upstream/main
+          echo "CHANGED_BASE_MAIN=upstream/main" >> "$GITHUB_ENV"
       - name: Lint the changed lines
         run: |
           base=$(python3 -I ci/changed_base.py)
@@ -240,7 +246,7 @@ jobs:
           base=$(python3 -I ci/changed_base.py)
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
             echo "platforms=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$base" HEAD -- src include cmake platform scripts packaging CMakeLists.txt; then
+          elif git diff --quiet "$base" HEAD -- src include cmake platform scripts packaging CMakeLists.txt .github/workflows/engine.yml; then
             echo "platforms=false" >> "$GITHUB_OUTPUT"
           else
             echo "platforms=true" >> "$GITHUB_OUTPUT"
@@ -325,11 +331,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The container runs as root in a workspace the runner owns, so git refuses it without this.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Use the CI files on another branch
         if: env.CHECK_REF != ''
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          ci/overlay.sh "$CHECK_REF"
+        run: ci/overlay.sh "$CHECK_REF"
       - name: Prepare the Switch dependencies
         run: bash scripts/prepare-switch-dependencies.sh "$GITHUB_WORKSPACE/switch-dependencies"
       - name: Build for Switch

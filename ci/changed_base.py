@@ -2,7 +2,8 @@
 
 Prints the commit that a CI run compares against: the PR base on a pull request, the previous tip
 on a push, and otherwise (a new branch, a force push to an unknown commit, a manual run) the merge
-base of HEAD with origin/main. Reads GITHUB_EVENT_NAME and GITHUB_EVENT_PATH.
+base of HEAD with origin/main, or with CHANGED_BASE_MAIN when it is set (a manual check of a branch
+for upstream compares with upstream main). Reads GITHUB_EVENT_NAME and GITHUB_EVENT_PATH.
 """
 import json
 import os
@@ -38,7 +39,7 @@ def main():
     before = payload.get("before")
     if before and before != NO_COMMIT and not known(before):
         before = None
-    print(base_for(event, pr_base, before, git("merge-base", "HEAD", "origin/main")))
+    print(base_for(event, pr_base, before, git("merge-base", "HEAD", os.environ.get("CHANGED_BASE_MAIN") or "origin/main")))
     return 0
 
 
