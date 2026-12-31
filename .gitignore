@@ -30,3 +30,4 @@ __pycache__/
 /ci/kit-host*/.kotlin/
 /ci/kit-host*/build/
 /ci/kit-host*/local.properties
+/crashes/

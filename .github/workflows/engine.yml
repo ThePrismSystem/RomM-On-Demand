@@ -169,6 +169,54 @@ jobs:
           git diff --check "$base" HEAD
           ci/lint-changed.sh "$base" build/ci-clang-shared
 
+  # Each fuzz target for a minute; nightly.yml runs them longer. fuzz_launch_order is fork-only, so
+  # a branch for upstream doesn't have it.
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_catalog_page, fuzz_settings, fuzz_launch_order]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Find the target
+        id: target
+        run: |
+          if [[ -f "fuzz/$TARGET.cpp" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$TARGET isn't on this branch"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install dependencies
+        if: steps.target.outputs.present == 'true'
+        run: ci/install-linux-deps.sh
+      - name: Build the target
+        if: steps.target.outputs.present == 'true'
+        run: |
+          cmake --preset ci-fuzz
+          cmake --build --preset ci-fuzz --target "$TARGET"
+      - name: Fuzz for a minute
+        if: steps.target.outputs.present == 'true'
+        run: ci/fuzz.sh "$TARGET" 60
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crashes-${{ matrix.target }}
+          path: crashes/
+          if-no-files-found: ignore
+          retention-days: 30
+
   windows:
     name: windows${{ matrix.experimental && ' (experimental)' || '' }}
     runs-on: windows-2022
