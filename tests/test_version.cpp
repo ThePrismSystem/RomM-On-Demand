@@ -6,7 +6,7 @@ TEST(NativeAPI, ABIVersion) {
 }
 
 TEST(NativeAPI, VersionString) {
-    EXPECT_STREQ(romm_version_string(), "1.2.0");
+    EXPECT_STREQ(romm_version_string(), "1.2.3");
 }
 
 TEST(NativeAPI, ResultDescriptions) {

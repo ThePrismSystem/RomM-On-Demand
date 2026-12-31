@@ -1,0 +1,200 @@
+name: Build Portable Engine SDKs
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      engine_tag:
+        description: Stable engine release tag
+        required: true
+        default: v1.2.0
+        type: string
+      platform:
+        description: SDK platform
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+          - switch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-sdk-${{ github.event.release.tag_name || inputs.engine_tag }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.event_name != 'release' || (startsWith(github.event.release.tag_name, 'v') && github.event.release.prerelease == false && github.event.release.draft == false)
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve engine source
+        id: source
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.engine_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: resolve
+    if: github.event_name == 'release' || inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: infrastructure
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: engine
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Prepare Android build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config
+          sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Prepare pinned vcpkg
+        run: |
+          set -euo pipefail
+          revision=$(cat engine/packaging/common/vcpkg-revision.txt)
+          git init vcpkg
+          git -C vcpkg fetch --depth 1 \
+            https://github.com/microsoft/vcpkg.git "$revision"
+          git -C vcpkg checkout --detach FETCH_HEAD
+          vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$PWD/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Build Android SDK
+        working-directory: engine
+        run: bash scripts/build-android-engine.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Engine-${{ needs.resolve.outputs.version }}-Android-SDK
+          path: engine/dist/android/
+          if-no-files-found: error
+
+  ios:
+    needs: resolve
+    if: github.event_name == 'release' || inputs.platform == 'all' || inputs.platform == 'ios'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: infrastructure
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: engine
+
+      - name: Prepare build tools
+        run: |
+          set -euo pipefail
+          command -v ninja || brew install ninja
+          command -v pkg-config || brew install pkg-config
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Prepare pinned vcpkg
+        run: |
+          set -euo pipefail
+          revision=$(cat engine/packaging/common/vcpkg-revision.txt)
+          git init vcpkg
+          git -C vcpkg fetch --depth 1 \
+            https://github.com/microsoft/vcpkg.git "$revision"
+          git -C vcpkg checkout --detach FETCH_HEAD
+          vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$PWD/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Build iOS SDK
+        working-directory: engine
+        run: bash ../infrastructure/scripts/build-ios-engine.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Engine-${{ needs.resolve.outputs.version }}-iOS-SDK
+          path: engine/dist/ios/
+          if-no-files-found: error
+
+  switch:
+    needs: resolve
+    if: github.event_name == 'release' || inputs.platform == 'all' || inputs.platform == 'switch'
+    runs-on: ubuntu-24.04
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: infrastructure
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: engine
+
+      - name: Prepare Switch dependencies
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          bash ../infrastructure/scripts/prepare-switch-dependencies.sh \
+            "$GITHUB_WORKSPACE/switch-dependencies"
+
+      - name: Build Switch SDK
+        working-directory: engine
+        env:
+          ROMM_ENGINE_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/switch-dependencies/environment.sh"
+
+          prefix=/opt/devkitpro/portlibs/switch
+          export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
+          export PKG_CONFIG_PATH=
+
+          bash scripts/build-console-engine.sh \
+            switch /opt/devkitpro/cmake/Switch.cmake \
+            -DCMAKE_PREFIX_PATH="$prefix" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -Dnlohmann_json_DIR="$ROMM_SWITCH_JSON_DIR"
+
+          bash ../infrastructure/scripts/finalize-switch-sdk.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Engine-${{ needs.resolve.outputs.version }}-Switch-SDK
+          path: |
+            engine/dist/portable/switch/*-SDK.tar.gz
+            engine/dist/portable/switch/*-SDK.tar.gz.sha256
+          if-no-files-found: error

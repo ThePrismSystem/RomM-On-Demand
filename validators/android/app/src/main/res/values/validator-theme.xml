@@ -1,0 +1,8 @@
+<resources>
+    <style name="ValidatorTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#7661C9</item>
+        <item name="android:windowBackground">#181B25</item>
+        <item name="android:statusBarColor">#181B25</item>
+        <item name="android:navigationBarColor">#181B25</item>
+    </style>
+</resources>

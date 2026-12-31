@@ -40,6 +40,12 @@ class HttpError : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// The received body exceeded the configured HTTP response byte limit.
+class HttpResponseTooLarge : public HttpError {
+  public:
+    using HttpError::HttpError;
+};
+
 class HttpCancelled : public HttpError {
   public:
     using HttpError::HttpError;

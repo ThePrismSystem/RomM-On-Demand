@@ -1,0 +1,211 @@
+name: Build Validator 1.2.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Validator platform
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - android
+          - ios
+          - switch
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_TAG: v1.2.0
+  VALIDATOR_VERSION: '1.2.0'
+
+jobs:
+  android:
+    if: inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Download and verify published SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-download
+          gh release download "$ENGINE_TAG" --repo "$GITHUB_REPOSITORY" --dir sdk-download \
+            --pattern 'RomM-On-Demand-Android-arm64.tar.gz' --pattern SDK-SHA256SUMS --pattern SDK-source-commit.txt
+          expected=$(git rev-parse "refs/tags/$ENGINE_TAG^{commit}")
+          cd sdk-download
+          grep -F '  RomM-On-Demand-Android-arm64.tar.gz' SDK-SHA256SUMS | shasum -a 256 -c -
+          grep -F '  SDK-source-commit.txt' SDK-SHA256SUMS | shasum -a 256 -c -
+          test "$(cat SDK-source-commit.txt)" = "$expected"
+          mkdir extracted
+          tar -xzf 'RomM-On-Demand-Android-arm64.tar.gz' -C extracted
+          if [[ -f extracted/source-commit.txt ]]; then
+            test "$(cat extracted/source-commit.txt)" = "$expected"
+          fi
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Prepare Android build tools
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          echo /tmp/gradle-8.11.1/bin >> "$GITHUB_PATH"
+      - name: Build Android validator
+        run: |
+          set -euo pipefail
+          mkdir -p validators/android/engine-sdk
+          cp -R sdk-download/extracted/. validators/android/engine-sdk/
+          sdk=validators/android/engine-sdk
+          mkdir -p "$sdk/runtime-libs/arm64-v8a"
+          find "$sdk/lib" -maxdepth 1 -name '*.so' ! -name libromm.so -exec cp {} "$sdk/runtime-libs/arm64-v8a/" \;
+          (cd validators/android && gradle --no-daemon assembleDebug)
+          mkdir -p output
+          cp validators/android/app/build/outputs/apk/debug/app-debug.apk output/RomM-On-Demand-Validator-Android-1.2.0.apk
+          unzip -l output/*.apk | grep 'lib/arm64-v8a/libromm.so'
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify output/*.apk
+      - name: Record build provenance
+        run: |
+          set -euo pipefail
+          cp sdk-download/SDK-source-commit.txt output/engine-source-commit.txt
+          git rev-parse HEAD > output/validator-source-commit.txt
+          cd output
+          find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} \; > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Validator-1.2.0-android
+          path: output/
+          if-no-files-found: error
+
+  ios:
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Download and verify published SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-download
+          gh release download "$ENGINE_TAG" --repo "$GITHUB_REPOSITORY" --dir sdk-download \
+            --pattern 'RomM-On-Demand-iOS-arm64.tar.gz' --pattern SDK-SHA256SUMS --pattern SDK-source-commit.txt
+          expected=$(git rev-parse "refs/tags/$ENGINE_TAG^{commit}")
+          cd sdk-download
+          grep -F '  RomM-On-Demand-iOS-arm64.tar.gz' SDK-SHA256SUMS | shasum -a 256 -c -
+          grep -F '  SDK-source-commit.txt' SDK-SHA256SUMS | shasum -a 256 -c -
+          test "$(cat SDK-source-commit.txt)" = "$expected"
+          mkdir extracted
+          tar -xzf 'RomM-On-Demand-iOS-arm64.tar.gz' -C extracted
+          if [[ -f extracted/source-commit.txt ]]; then
+            test "$(cat extracted/source-commit.txt)" = "$expected"
+          fi
+      - name: Build iOS validator
+        run: |
+          set -euo pipefail
+          command -v rsvg-convert || brew install librsvg
+          export ROMM_IOS_SDK="$PWD/sdk-download/extracted"
+          bash scripts/build-ios-validator.sh
+          mkdir -p output
+          cp dist/validator-ios/*.ipa output/
+      - name: Record build provenance
+        run: |
+          set -euo pipefail
+          cp sdk-download/SDK-source-commit.txt output/engine-source-commit.txt
+          git rev-parse HEAD > output/validator-source-commit.txt
+          cd output
+          find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} \; > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Validator-1.2.0-ios
+          path: output/
+          if-no-files-found: error
+
+  switch:
+    if: inputs.platform == 'all' || inputs.platform == 'switch'
+    runs-on: ubuntu-24.04
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install download tools
+        run: |
+          apt-get update
+          apt-get install -y gh
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Download and verify published SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-download
+          gh release download "$ENGINE_TAG" --repo "$GITHUB_REPOSITORY" --dir sdk-download \
+            --pattern 'RomM-On-Demand-Engine-1.2.0-Switch-SDK.tar.gz' --pattern SDK-SHA256SUMS --pattern SDK-source-commit.txt
+          expected=$(git rev-parse "refs/tags/$ENGINE_TAG^{commit}")
+          cd sdk-download
+          grep -F '  RomM-On-Demand-Engine-1.2.0-Switch-SDK.tar.gz' SDK-SHA256SUMS | sha256sum -c -
+          grep -F '  SDK-source-commit.txt' SDK-SHA256SUMS | sha256sum -c -
+          test "$(cat SDK-source-commit.txt)" = "$expected"
+          mkdir extracted
+          tar -xzf 'RomM-On-Demand-Engine-1.2.0-Switch-SDK.tar.gz' -C extracted
+          if [[ -f extracted/source-commit.txt ]]; then
+            test "$(cat extracted/source-commit.txt)" = "$expected"
+          fi
+      - name: Prepare validator dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y python3-pil librsvg2-bin
+          test -f /opt/devkitpro/portlibs/switch/lib/libfreetype.a
+          curl -fsSL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz -o /tmp/json.tar.xz
+          mkdir -p /tmp/json-source
+          tar -xJf /tmp/json.tar.xz -C /tmp/json-source
+          json_cmake=$(find /tmp/json-source -name CMakeLists.txt -print -quit)
+          cmake -S "$(dirname "$json_cmake")" -B /tmp/json-build -G Ninja -DJSON_BuildTests=OFF -DJSON_Install=ON -DCMAKE_INSTALL_PREFIX=/tmp/json-install
+          cmake --install /tmp/json-build
+      - name: Build Switch validator
+        run: |
+          set -euo pipefail
+          mv sdk-download/extracted candidate-sdk
+          export ROMM_SWITCH_SQLITE_SOURCE="$PWD/candidate-sdk/dependencies/sqlite/include"
+          export ROMM_SWITCH_SQLITE_LIBRARY="$PWD/candidate-sdk/dependencies/sqlite/lib/libsqlite3.a"
+          export ROMM_SWITCH_JSON_DIR=/tmp/json-install/share/cmake/nlohmann_json
+          bash scripts/build-console-validator.sh switch
+          mkdir -p output/Licenses
+          cp dist/validator/romm-validator.nro output/RomM-On-Demand-Validator-Switch-1.2.0.nro
+          cp dist/validator/*.txt output/Licenses/
+          cp -R candidate-sdk/Licenses output/Licenses/Engine
+      - name: Record build provenance
+        run: |
+          set -euo pipefail
+          cp sdk-download/SDK-source-commit.txt output/engine-source-commit.txt
+          git rev-parse HEAD > output/validator-source-commit.txt
+          cd output
+          find . -type f ! -name SHA256SUMS -exec sha256sum {} \; > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Validator-1.2.0-switch
+          path: output/
+          if-no-files-found: error
+
