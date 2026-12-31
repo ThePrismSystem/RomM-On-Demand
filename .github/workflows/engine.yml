@@ -188,6 +188,7 @@ jobs:
         target: [fuzz_catalog_page, fuzz_settings, fuzz_launch_order]
     env:
       TARGET: ${{ matrix.target }}
+      UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -451,3 +452,5 @@ jobs:
           cmake --preset ci-gcc-shared
           cmake --build --preset ci-gcc-shared
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: c-cpp

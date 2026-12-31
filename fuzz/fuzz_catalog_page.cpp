@@ -55,6 +55,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                               return answer(platforms);
                           if (url.find("/api/firmware") != std::string::npos)
                               return answer(firmware);
+                          // One page: a later offset gets an empty one, so that a large total
+                          // doesn't ask for the same page forever.
+                          if (url.find("&offset=0&") == std::string::npos)
+                              return answer(R"({"total":0,"items":[]})");
                           return answer(roms);
                       });
     const auto path = std::filesystem::temp_directory_path() /
