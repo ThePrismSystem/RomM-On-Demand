@@ -1,0 +1,2 @@
+[files]
+extend-exclude = ["validators/shared/vendor/", "assets/", "tests/fixtures/", "*.jar"]

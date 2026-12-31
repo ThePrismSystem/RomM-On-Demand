@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "ignorePaths": [
+    ".github/workflows/engine-sdks.yml",
+    ".github/workflows/engine-updates.yml",
+    ".github/workflows/validator-updates.yml",
+    "android/kit/**",
+    "packaging/**",
+    "validators/**"
+  ],
+  "packageRules": [
+    {
+      "description": "The AGP 8 kit host stands for host apps on AGP 8 with kotlin-android, so it stays on those major versions.",
+      "matchFileNames": ["ci/kit-host-agp8/**"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "The oldest RomM release that the end-to-end tests cover. Only its digest changes.",
+      "matchFileNames": ["ci/romm/compose.oldest.yml"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    },
+    {
+      "description": "clang-format stays at the version the code was formatted with, because a new version can format the same code differently.",
+      "matchPackageNames": ["clang-format"],
+      "enabled": false
+    },
+    {
+      "description": "The Python tools of the CI in one pull request.",
+      "matchManagers": ["pip_requirements"],
+      "groupName": "CI Python tools"
+    }
+  ]
+}
