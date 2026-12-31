@@ -185,7 +185,8 @@ jobs:
 
   macos:
     name: macos${{ matrix.experimental && ' (experimental)' || '' }}
-    runs-on: macos-15
+    # GitHub often has no macOS arm64 runner for this repository; the Intel runner starts.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     continue-on-error: ${{ matrix.experimental }}
     strategy:
@@ -193,7 +194,7 @@ jobs:
         include:
           - experimental: false
     env:
-      TRIPLET: arm64-osx-romm
+      TRIPLET: x64-osx-romm
       VCPKG_DISABLE_METRICS: 1
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       ROMM_VCPKG_PACKAGES: curl[openssl] sqlite3 openssl nlohmann-json zlib gtest
@@ -213,7 +214,7 @@ jobs:
           key: ci-deps-macos-${{ env.TRIPLET }}-${{ hashFiles('packaging/common/vcpkg-revision.txt', 'packaging/common/build-engine-dependencies.sh', 'packaging/engine/triplets/*.cmake') }}
       - name: Build or restore dependencies
         run: |
-          bash packaging/common/build-engine-dependencies.sh arm64
+          bash packaging/common/build-engine-dependencies.sh amd64
           echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
       - name: Build and test
         run: cmake --workflow --preset ci-macos
