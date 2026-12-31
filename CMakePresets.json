@@ -79,11 +79,11 @@
         {
             "name": "ci-asan",
             "displayName": "Clang, address and undefined-behavior sanitizers",
-            "inherits": "ci-clang",
+            "inherits": "ci-gcc",
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
                 "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
-                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined -fsanitize-link-c++-runtime",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
                 "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
                 "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
             }
@@ -105,8 +105,8 @@
             "displayName": "GCC, coverage",
             "inherits": "ci-gcc",
             "cacheVariables": {
-                "CMAKE_C_FLAGS": "--coverage",
-                "CMAKE_CXX_FLAGS": "--coverage",
+                "CMAKE_C_FLAGS": "--coverage -fprofile-update=atomic",
+                "CMAKE_CXX_FLAGS": "--coverage -fprofile-update=atomic",
                 "CMAKE_EXE_LINKER_FLAGS": "--coverage",
                 "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
                 "CMAKE_MODULE_LINKER_FLAGS": "--coverage"
