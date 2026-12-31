@@ -292,7 +292,9 @@ jobs:
     name: ios build
     needs: changes
     if: needs.changes.outputs.platforms == 'true'
-    runs-on: macos-15
+    # Same runner as the macos job: GitHub often has no macOS arm64 runner for this repository.
+    # The script cross-compiles for arm64 iOS.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
