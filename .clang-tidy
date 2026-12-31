@@ -1,0 +1,11 @@
+Checks: >
+  -*,
+  bugprone-*,
+  concurrency-*,
+  performance-*,
+  cert-err33-c,
+  cert-err58-cpp,
+  cert-oop54-cpp,
+  -bugprone-easily-swappable-parameters
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(src|include)/.*'
