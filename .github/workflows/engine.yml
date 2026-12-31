@@ -24,6 +24,23 @@ env:
   CHECK_REF: ${{ inputs.ref }}
 
 jobs:
+  guard:
+    name: upstream guard
+    if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the branch for upstream
+        run: |
+          git fetch --no-tags https://github.com/joonboi/RomM-On-Demand.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          git fetch --no-tags origin "$CHECK_REF"
+          python3 -I ci/upstream_guard.py FETCH_HEAD --upstream "$upstream" --fork-main origin/main
+
   linux:
     name: linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
     runs-on: ubuntu-24.04

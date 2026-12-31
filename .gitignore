@@ -26,3 +26,7 @@ Thumbs.db
 /android/kit/build/
 __pycache__/
 __pycache__/
+/ci/kit-host*/.gradle/
+/ci/kit-host*/.kotlin/
+/ci/kit-host*/build/
+/ci/kit-host*/local.properties

@@ -1,0 +1,2 @@
+# Files that only the fork has, one path per line (a path ending in / is a folder).
+# ci/upstream_guard.py fails a branch for upstream that touches one of them.
