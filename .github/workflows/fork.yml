@@ -43,7 +43,8 @@ jobs:
 
   titles:
     name: commit titles
-    if: github.event_name == 'pull_request'
+    # Renovate writes its own titles, often longer than 72 characters; a skipped check passes.
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'renovate[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
