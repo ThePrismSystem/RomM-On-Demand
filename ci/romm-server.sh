@@ -54,19 +54,32 @@ pull_images() {
     return 1
 }
 
-# True when RomM lists as many games as the manifest has and knows the firmware.
+# True when RomM lists every game file and every firmware file of the manifest, by name and size.
+# RomM lists a game before it has added the game's files, so counting games isn't enough.
 library_listed() {
-    local password="$1" games firmware listed
-    games="$(jq -r '.games' "$state/manifest.json")"
-    firmware="$(jq -r '[.files[] | select(.kind == "firmware")] | length' "$state/manifest.json")"
-    listed="$(curl -fsS -u "$user:$password" "$url/api/roms?limit=1&with_files=true" | jq -r '.total')"
-    [[ "$listed" == "$games" ]] || return 1
-    listed="$(curl -fsS -u "$user:$password" "$url/api/firmware" | jq -r 'length')"
-    [[ "$listed" -ge "$firmware" ]]
+    local password="$1" want got
+    want="$(jq -c '[.files[] | select(.kind != "firmware") | [(.path | split("/") | last), .size]] | sort' \
+        "$state/manifest.json")"
+    got="$(curl -fsS -u "$user:$password" "$url/api/roms?limit=100&with_files=true" |
+        jq -c '[.items[].files[] | [.file_name, .file_size_bytes]] | sort')"
+    [[ "$got" == "$want" ]] || return 1
+    want="$(jq -c '[.files[] | select(.kind == "firmware") | [(.path | split("/") | last), .size]] | sort' \
+        "$state/manifest.json")"
+    got="$(curl -fsS -u "$user:$password" "$url/api/firmware" |
+        jq -c '[.[] | [.file_name, .file_size_bytes]] | sort')"
+    [[ "$got" == "$want" ]]
+}
+
+refuse_foreign_folder() {
+    if [[ -e $state && ! -f $state/.romm-e2e ]]; then
+        echo "$state wasn't made by $0 up; not removing it" >&2
+        exit 2
+    fi
 }
 
 up() {
-    down >/dev/null 2>&1 || true
+    refuse_foreign_folder
+    (down) >/dev/null 2>&1 || true
     # Without -p: it fails when someone else made the folder after `down` removed it.
     mkdir -m 700 "$state"
     touch "$state/.romm-e2e"
@@ -109,10 +122,7 @@ up() {
 
 down() {
     # Removes only a folder that `up` made.
-    if [[ -e $state && ! -f $state/.romm-e2e ]]; then
-        echo "$state wasn't made by $0 up; not removing it" >&2
-        exit 2
-    fi
+    refuse_foreign_folder
     # Compose needs the variables to read the file, though down uses none of them.
     ROMM_E2E_LIBRARY="$state/library" ROMM_E2E_DB_PASSWORD=unused ROMM_E2E_DB_ROOT_PASSWORD=unused \
         ROMM_E2E_SECRET=unused compose down --volumes --remove-orphans >&2

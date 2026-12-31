@@ -123,6 +123,12 @@ jobs:
         run: ci/romm-server.sh up "$RUNNER_TEMP/romm-e2e" "$ROMM_RELEASE" >> "$GITHUB_ENV"
       - name: Build and test with coverage
         run: cmake --workflow --preset ci-coverage
+      # ROMM_E2E_REQUIRED fails a test that has no server; this fails a build without the tests.
+      - name: Check that the end-to-end tests ran
+        run: |
+          count=$(ctest --test-dir build/ci-coverage -L e2e -N | grep -c 'Test *#')
+          echo "$count end-to-end tests"
+          [[ $count -ge 8 ]]
       # The floor is measured with the oldest RomM. A branch cut from upstream has other code, so
       # the fork's floor doesn't apply to it.
       - name: Check coverage against the floor

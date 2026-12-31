@@ -120,7 +120,9 @@ class Folder {
     }
     Folder(const Folder&) = delete;
     Folder& operator=(const Folder&) = delete;
-    const std::filesystem::path& path() const { return path_; }
+    const std::filesystem::path& path() const {
+        return path_;
+    }
 
   private:
     std::filesystem::path path_;
@@ -135,16 +137,22 @@ class Engine {
         if (romm_engine_create(folder.u8string().c_str(), platforms, &engine_) != ROMM_OK)
             throw std::runtime_error("romm_engine_create failed");
     }
-    ~Engine() { romm_engine_destroy(engine_); }
+    ~Engine() {
+        romm_engine_destroy(engine_);
+    }
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    romm_engine_t* get() const { return engine_; }
+    romm_engine_t* get() const {
+        return engine_;
+    }
     romm_result_t sign_in(int allow_http = 1) {
         return romm_engine_configure_session(engine_, server_.url.c_str(), server_.user.c_str(),
                                              server_.password.c_str(), allow_http);
     }
-    romm_result_t connect(int synchronize = 1) { return romm_engine_connect(engine_, synchronize); }
+    romm_result_t connect(int synchronize = 1) {
+        return romm_engine_connect(engine_, synchronize);
+    }
 
     // The JSON of one of the engine's calls that fill a caller's buffer.
     template <class Call> Json json(Call call) {
@@ -156,9 +164,15 @@ class Engine {
             throw std::runtime_error("No JSON");
         return Json::parse(buffer.c_str());
     }
-    Json files() { return json(romm_engine_list_files); }
-    Json content() { return json(romm_engine_list_content); }
-    Json stats() { return json(romm_engine_stats); }
+    Json files() {
+        return json(romm_engine_list_files);
+    }
+    Json content() {
+        return json(romm_engine_list_content);
+    }
+    Json stats() {
+        return json(romm_engine_stats);
+    }
 
     // `size` bytes from `offset`, or fewer at the end of the file.
     Bytes read(std::uint64_t id, std::uint64_t offset, std::size_t size) {
@@ -193,29 +207,37 @@ class Engine {
     romm_engine_t* engine_ = nullptr;
 };
 
+// Where the engine shows a file of the manifest: roms/<path> as /<path>, bios/<path> as
+// /.firmware/<path>.
+inline std::string virtual_path(const Json& file) {
+    const auto path = file.at("path").get<std::string>();
+    const auto slash = path.find('/');
+    const auto rest = path.substr(slash);
+    return path.substr(0, slash) == "bios" ? "/.firmware" + rest : rest;
+}
+
 // Skips a test without a server, unless ROMM_E2E_REQUIRED says that one must be there.
 class Test : public ::testing::Test {
   protected:
     void SetUp() override {
-        server_ = server();
-        if (!server_) {
+        auto found = server();
+        if (!found) {
             const char* required = std::getenv("ROMM_E2E_REQUIRED");
             if (required && std::string(required) == "1")
                 FAIL() << "ROMM_E2E_REQUIRED=1 but ROMM_E2E_ENV is unset";
             GTEST_SKIP() << "no RomM test server: start one with ci/romm-server.sh up and set "
                             "ROMM_E2E_ENV";
         }
+        server_ = std::move(*found);
     }
     // The manifest entry of a file that the engine lists.
     const Json& entry(const Json& file) const {
-        for (const auto& f : server_->manifest.at("files")) {
-            const auto path = f.at("path").get<std::string>();
-            if (path.substr(path.rfind('/') + 1) == file.at("filename").get<std::string>())
+        for (const auto& f : server_.manifest.at("files"))
+            if (virtual_path(f) == file.at("virtual_path").get<std::string>())
                 return f;
-        }
         throw std::runtime_error("Not in the manifest: " + file.dump());
     }
-    std::optional<Server> server_;
+    Server server_;
     Folder folder_;
 };
 
