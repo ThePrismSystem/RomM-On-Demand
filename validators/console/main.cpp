@@ -22,7 +22,7 @@ static std::FILE* report=nullptr;
 static std::string root;
 static void say(const std::string& s) {
     if(report){std::fprintf(report,"%s\n",s.c_str());std::fflush(report);fsync(fileno(report));}
-    gui::status(s);
+    if(gui::ready)gui::status(s);
 }
 static bool active(){
     return appletMainLoop();
@@ -78,7 +78,7 @@ static void connection_form(std::string& server,std::string& user,std::string& p
 
 struct SelectionCancelled : std::runtime_error {
     SelectionCancelled():
-        std::runtime_error("ROM selection cancelled") {}
+        std::runtime_error("Content selection cancelled") {}
 };
 
 static std::optional<size_t> choose_dropdown(
@@ -155,14 +155,12 @@ static nlohmann::json select_file(
 
         if(path.empty())continue;
 
-        const auto slash=path.find('/');
+        const auto& file=files[i];
+        const std::string category=file.contains("category") && file["category"].is_string()
+            ? file["category"].get<std::string>() : "unclassified";
+        const auto group=category+" / "+file.value("platform_slug",std::string("Other"));
 
-        const auto group=slash==std::string::npos
-            ?std::string("Other")
-            :path.substr(0,slash);
-
-        const auto name=slash==std::string::npos
-            ?path:path.substr(slash+1);
+        const auto name=file.value("filename",path);
 
         groups[group].push_back({i,name});
     }
@@ -215,7 +213,7 @@ static nlohmann::json select_file(
 
         const auto& file=files[entries[*selected].index];
 
-        say(std::string("Selected ROM: ")+
+        say(std::string("Selected content: ")+
             file.value("virtual_path",std::string()));
 
         return file;
@@ -342,7 +340,6 @@ int main(int argc, char** argv){
         }
     }
     auto net=socketInitializeDefault();
-    gui::init();
     mkdir(root.c_str(),0777);
     const auto reports=root+"/reports";
     mkdir(reports.c_str(),0777);
@@ -350,15 +347,16 @@ int main(int argc, char** argv){
     std::tm local{};
     char date[32]{};
     if(localtime_r(&stamp,&local))std::strftime(date,sizeof(date),"%Y%m%d-%H%M%S",&local);
-    std::string report_path=reports+"/report-"+(date[0]?std::string(date):std::to_string(stamp))+".txt";
+    std::string report_path=reports+"/RomM-On-Demand-Validator-"+(date[0]?std::string(date):std::to_string(stamp))+".txt";
     for(unsigned i=1;access(report_path.c_str(),F_OK)==0;++i)
-        report_path=reports+"/report-"+std::to_string(stamp)+"-"+std::to_string(i)+".txt";
+        report_path=reports+"/RomM-On-Demand-Validator-"+std::to_string(stamp)+"-"+std::to_string(i)+".txt";
     report=std::fopen(report_path.c_str(),"w");
     if(!report)say("FAIL: Cannot open report: "+std::to_string(errno));
     else say("Report: "+report_path);
-    say("RomM-On-Demand Console Validator");
+    say("RomM-On-Demand Validator");
     try {
-        say("RomM-On-Demand Validator 1.0.0");
+        gui::init();
+        say("Switch validator 1.2.0");
         validator::Session session(say);
         const auto state = root + "/state";
 
@@ -376,9 +374,15 @@ int main(int argc, char** argv){
         probe_storage(root+"/state");
 #endif
 
-        const char* settings=R"({"cache":{"max_size_mib":64}})";
-        session.apply_settings(
-            R"({"cache":{"max_size_mib":32}})");
+        const bool full_memory=appletGetAppletType()==AppletType_Application;
+        auto cache_choice=choose_dropdown("RAM cache (MiB)",full_memory
+            ?std::vector<std::string>{"64","32","128","256"}
+            :std::vector<std::string>{"64","32"});
+        if(!cache_choice)throw SelectionCancelled();
+        const int capacities[]={64,32,128,256};
+        const int cache=capacities[*cache_choice];
+        const std::string settings="{\"cache\":{\"max_size_mib\":"+std::to_string(cache)+"}}";
+        session.apply_settings(cache==32?R"({"cache":{"max_size_mib":64}})":R"({"cache":{"max_size_mib":32}})");
         session.apply_settings(settings);
 
         session.verify_persisted_settings(root+"/state", settings);
@@ -397,9 +401,15 @@ int main(int argc, char** argv){
         say("Connecting to RomM server...");
         auto files=session.connect(server,user,pass,settings,true);
         std::fill(pass.begin(),pass.end(),'\0');
-        for(bool cartridge:{true,false}){
-            auto f=select_file(files,cartridge?"Select cartridge ROM":"Select disc ROM");
-            session.validate(f.at("file_id").get<uint64_t>(),f.at("size_bytes").get<uint64_t>(),cartridge);
+        while(active()) {
+            try {
+                auto f=select_file(files,"Select content");
+                session.validate(f.at("file_id").get<uint64_t>());
+                gui::status("A: Select another file   B: Finish");
+                bool again=false;
+                while(active()){auto k=buttons();if(k&1){again=true;break;}if(k&2)break;tick();}
+                if(!again)break;
+            } catch(const SelectionCancelled&) { break; }
         }
         say("Tests completed; engine destruction follows.");
 

@@ -240,7 +240,17 @@ void RomMApi::for_each_rom(const std::function<void(const Json&)>& callback,
     std::uint64_t offset = 0;
 
     while (true) {
-        const auto page = get_roms(page_size, offset, platform_ids);
+        Json page;
+        try {
+            page = get_roms(page_size, offset, platform_ids);
+        } catch (const HttpResponseTooLarge&) {
+            // Retry the same offset with smaller pages. Do not skip any ROMs or raise the
+            // transport's byte limit, and retain the smaller size for this iteration.
+            if (page_size == 1)
+                throw;
+            page_size /= 2;
+            continue;
+        }
 
         if (!page.is_object() || !page.contains("items") || !page["items"].is_array() ||
             !page.contains("total") || !page["total"].is_number_integer())

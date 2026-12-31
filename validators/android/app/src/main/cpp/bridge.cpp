@@ -1,9 +1,11 @@
 #include <jni.h>
+#include "validator_checks.h"
 #include <romm/romm.h>
 #include <vector>
 #include <string>
 #include <stdexcept>
 #include <cstdint>
+#include <cstring>
 static romm_engine_t* engine=nullptr;
 static void check(romm_result_t r) { if(r!=ROMM_OK) throw std::runtime_error(romm_result_string(r)); }
 static void error(JNIEnv* e,const char* s) { e->ThrowNew(e->FindClass("java/lang/IllegalStateException"),s); }
@@ -25,7 +27,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI_FN(init)(JNIEnv* e,jclass,jbyteArray ro
  return e->NewStringUTF(romm_version_string()); }catch(const std::exception& x){error(e,x.what());return nullptr;}
 }
 extern "C" JNIEXPORT jbyteArray JNICALL JNI_FN(json)(JNIEnv* e,jclass,jint kind) {
- try { auto fn=kind==0?romm_engine_get_settings:kind==1?romm_engine_list_files:romm_engine_stats;
+ try { auto fn=kind==0?romm_engine_get_settings:kind==1?romm_engine_list_content:romm_engine_stats;
  for(int i=0;i<4;i++){size_t n=0;auto r=fn(engine,nullptr,0,&n);if(r!=12)check(r);
  if(n==0||n>128*1024*1024)throw std::runtime_error("Invalid JSON length");
  std::vector<char>b(n);r=fn(engine,b.data(),b.size(),&n);if(r==12)continue;check(r);
@@ -43,10 +45,26 @@ extern "C" JNIEXPORT void JNICALL JNI_FN(connect)(JNIEnv* e,jclass,jbyteArray s,
  }catch(const std::exception& x){error(e,x.what());}
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(disconnect)(JNIEnv* e,jclass){try{check(romm_engine_disconnect(engine));}catch(const std::exception& x){error(e,x.what());}}
-extern "C" JNIEXPORT jlong JNICALL JNI_FN(open)(JNIEnv* e,jclass,jlong id){try{romm_handle_t h=0;check(romm_engine_open_file(engine,id,&h));return h;}catch(const std::exception& x){error(e,x.what());return 0;}}
-extern "C" JNIEXPORT jbyteArray JNICALL JNI_FN(read)(JNIEnv* e,jclass,jlong h,jlong off,jint len){
- try{if(off<0||len<0||len>1048576)throw std::runtime_error("Invalid read");
- std::vector<unsigned char>b(len);size_t n=0;check(romm_engine_read_at(engine,h,off,b.data(),b.size(),&n));if(n>b.size())throw std::runtime_error("Invalid byte count");return bytes(e,b.data(),n);
- }catch(const std::exception& x){error(e,x.what());return nullptr;}
+struct JavaReport { JNIEnv* env; jobject target; jmethodID method; };
+static void emit_report(void* context,const char* name,const char* status,const char* detail) {
+    auto& r=*static_cast<JavaReport*>(context);
+    if(r.env->ExceptionCheck())return;
+    auto a=bytes(r.env,name,std::strlen(name)), b=bytes(r.env,status,std::strlen(status)),
+         c=bytes(r.env,detail,std::strlen(detail));
+    if(a&&b&&c)r.env->CallVoidMethod(r.target,r.method,a,b,c);
+    r.env->DeleteLocalRef(a);r.env->DeleteLocalRef(b);r.env->DeleteLocalRef(c);
 }
-extern "C" JNIEXPORT void JNICALL JNI_FN(close)(JNIEnv* e,jclass,jlong h){try{check(romm_engine_close_file(engine,h));}catch(const std::exception& x){error(e,x.what());}}
+static JavaReport report_for(JNIEnv* e,jobject target) {
+    auto cls=e->GetObjectClass(target);
+    auto method=e->GetMethodID(cls,"nativeReport","([B[B[B)V");
+    e->DeleteLocalRef(cls);
+    return {e,target,method};
+}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(checkCatalog)(JNIEnv* e,jclass,jobject target) {
+    auto r=report_for(e,target);if(!r.method)return 1;
+    return validator_check_catalog(engine,emit_report,&r);
+}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(checkFile)(JNIEnv* e,jclass,jlong id,jobject target) {
+    auto r=report_for(e,target);if(!r.method)return 1;
+    return validator_check_file(engine,static_cast<romm_file_id_t>(id),emit_report,&r);
+}

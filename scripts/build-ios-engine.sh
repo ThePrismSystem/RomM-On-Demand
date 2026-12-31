@@ -17,7 +17,7 @@ cp -R "$VCPKG_ROOT/ports/curl" "$overlay/curl"
 python3 - "$overlay/curl" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
-assert json.loads((p/'vcpkg.json').read_text())['version'] == '8.19.0', 'Unexpected curl port version'
+assert json.loads((p/'vcpkg.json').read_text())['version'] == '8.23.0', 'Unexpected curl port version'
 f = p/'portfile.cmake'
 s = f.read_text()
 needle = '        ${FEATURE_OPTIONS}\n        ${OPTIONS}'
@@ -31,7 +31,7 @@ config="$(find "$VCPKG_ROOT/buildtrees/curl" -path '*/arm64-ios-rel/lib/curl_con
 test -n "$config"
 grep -Eq '^#define USE_APPLE_SECTRUST 1' "$config"
 grep -Eq '^#define USE_OPENSSL 1' "$config"
-printf 'Engine: 1.1.0\nlibcurl: 8.19.0\nApple SecTrust: enabled (generated curl_config.h)\n' > "$out/engine-build-info.txt"
+printf 'Engine source: %s\nlibcurl: 8.23.0\nApple SecTrust: enabled (generated curl_config.h)\n' "$(git rev-parse HEAD)" > "$out/engine-build-info.txt"
 cmake -S . -B "$build" -G Ninja \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \

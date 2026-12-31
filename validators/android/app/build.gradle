@@ -7,10 +7,25 @@ android {
   applicationId 'org.romm.validator'
   minSdk 26
   targetSdk 34
-  versionCode 4
-  versionName '1.0.0'
+  versionCode 5
+  versionName '1.2.0'
   ndk { abiFilters 'arm64-v8a' }
   externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
  }
+ sourceSets { main { assets.srcDirs += ['../../branding/fonts', project.layout.buildDirectory.dir('generated/validatorAssets').get().asFile] } }
+ sourceSets { main { jniLibs.srcDirs += ['../engine-sdk/runtime-libs'] } }
  externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
 }
+
+
+def stageValidatorLicenses = tasks.register('stageValidatorLicenses', Sync) {
+    from('../engine-sdk/Licenses') { into 'Engine' }
+    from('../../branding/fonts/OFL.txt') { rename { 'Noto-OFL.txt' } }
+    from('../../branding/fonts/ATTRIBUTION.md') { rename { 'Font-Attribution.txt' } }
+    from('../../shared/hash/LICENSE') { rename { 'hash-library.txt' } }
+    from('../../shared/vendor/nlohmann/LICENSE.MIT') { rename { 'nlohmann-json.txt' } }
+    from('../../branding/ATTRIBUTION.md') { rename { 'Artwork-Attribution.txt' } }
+    from('../../../LICENSE') { rename { 'RomM-On-Demand.txt' } }
+    into project.layout.buildDirectory.dir('generated/validatorAssets/licenses')
+}
+tasks.configureEach { if (name == 'preBuild') dependsOn(stageValidatorLicenses) }

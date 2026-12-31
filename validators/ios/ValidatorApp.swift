@@ -1,6 +1,5 @@
 import SwiftUI
 import Foundation
-import CryptoKit
 import RomMOnDemand
 
 struct ROM: Codable, Identifiable, Hashable {
@@ -9,6 +8,8 @@ struct ROM: Codable, Identifiable, Hashable {
     let platform_slug: String
     let size_bytes: UInt64
     let md5_hash: String?
+    let category: String?
+    var contentCategory: String { category ?? "unclassified" }
     var id: UInt64 { file_id }
 }
 struct ResultRow: Codable, Identifiable {
@@ -28,8 +29,6 @@ final class Engine: @unchecked Sendable {
     // All lifecycle and ordinary reads run on this serial queue.
     let queue = DispatchQueue(label: "validator.engine", qos: .userInitiated)
     private var handle: OpaquePointer?
-    private var block = 1048576
-    private var capacity = 64 * 1048576
     deinit { if let handle { romm_engine_destroy(handle) } }
     func initialize() throws -> OpaquePointer {
         if let handle { return handle }
@@ -64,7 +63,7 @@ final class Engine: @unchecked Sendable {
         guard try JSONSerialization.jsonObject(with: data) is [String: Any] else { throw EngineFailure(message: "Invalid settings JSON") }
         return "Engine \(String(cString: romm_version_string())), ABI \(romm_abi_version()); initialization and settings JSON passed"
     }
-    func connect(server: String, user: String, password: String, allowHTTP: Bool, cache: Int) throws -> [ROM] {
+    func connect(server: String, user: String, password: String, allowHTTP: Bool, cache: Int, emit: @escaping (ResultRow) -> Void) throws -> [ROM] {
         let e = try initialize()
         try check(romm_engine_disconnect(e))
         var protocolStatus: Int32 = -1
@@ -77,156 +76,34 @@ final class Engine: @unchecked Sendable {
         case 3: throw EngineFailure(message: "Server unavailable (protocol status 3)")
         default: throw EngineFailure(message: "Unexpected protocol discovery status \(protocolStatus)")
         }
-        capacity = cache * 1048576
         let settings = "{\"cache\":{\"max_size_mib\":\(cache),\"block_size_mib\":1}}"
         try check(settings.withCString { romm_engine_set_settings(e, $0) })
         try check(server.withCString { s in user.withCString { u in password.withCString { p in romm_engine_configure_session(e, s, u, p, allowHTTP ? 1 : 0) } } })
         try check(romm_engine_connect(e, 1))
-        return try JSONDecoder().decode([ROM].self, from: json(romm_engine_list_files))
+        let sink = ValidationSink(emit)
+        let rc = validator_check_catalog(e, validationCallback, Unmanaged.passUnretained(sink).toOpaque())
+        guard rc == 0 else {
+            _ = romm_engine_disconnect(e)
+            throw EngineFailure(message: "Catalog validation failed")
+        }
+        return try JSONDecoder().decode([ROM].self, from: json(romm_engine_list_content))
     }
     func disconnect() throws { try check(romm_engine_disconnect(try initialize())) }
-    func read(_ e: OpaquePointer, _ h: UInt64, _ offset: UInt64, _ length: Int) throws -> Data {
-        var b = Data(count: length)
-        var n = 0
-        try check(b.withUnsafeMutableBytes { romm_engine_read_at(e, h, offset, $0.baseAddress, length, &n) })
-        guard n >= 0 && n <= length else { throw EngineFailure(message: "Invalid byte count") }
-        return Data(b.prefix(n))
-    }
-    func stats() throws -> [String: Any] {
-        try JSONSerialization.jsonObject(with: json(romm_engine_stats)) as? [String: Any] ?? [:]
-    }
-    func cacheStats() throws -> [String: Any] {
-        guard let cache = try stats()["cache"] as? [String: Any] else {
-            throw EngineFailure(message: "Missing cache statistics object")
-        }
-        return cache
-    }
-    func validate(_ rom: ROM, cartridge: Bool, emit: (ResultRow) -> Void) throws -> String {
+    func validate(_ file: ROM, emit: @escaping (ResultRow) -> Void) throws -> Bool {
         let e = try initialize()
-        var h: UInt64 = 0
-        try check(romm_engine_open_file(e, rom.file_id, &h))
-        defer { _ = romm_engine_close_file(e, h) }
-        func test(_ title: String, _ run: () throws -> String) {
-            do { emit(.init(test: title, status: "PASS", detail: try run())) }
-            catch { emit(.init(test: title, status: "FAIL", detail: error.localizedDescription)) }
-        }
-        func skip(_ title: String, _ reason: String) { emit(.init(test: title, status: "SKIP", detail: reason)) }
-        func require(_ ok: Bool, _ message: String) throws {
-            if !ok { throw EngineFailure(message: message) }
-        }
-        let size = rom.size_bytes
-        guard size > 0 else { throw EngineFailure(message: "Empty ROM") }
-        let start = Date()
-        let baseline = try stats()
-        test("EOF and short reads") {
-            let tail = try read(e, h, size - 1, 32)
-            let end = try read(e, h, size, 32)
-            try require(tail.count == 1 && end.isEmpty, "Wrong EOF byte count")
-            return "Final byte and EOF correct"
-        }
-        if size > UInt64(block + 16) {
-            test("Cross-block read") {
-                let offset = UInt64(block - 16)
-                let combined = try read(e, h, offset, 32)
-                let left = try read(e, h, offset, 16)
-                let right = try read(e, h, offset + 16, 16)
-                try require(combined.count == 32 && combined == left + right, "Cross-block mismatch")
-                return "32 bytes match two separate reads"
-            }
-        } else { skip("Cross-block read", "File too small") }
-        test("Cache reuse") {
-            let n = Int(min(size, 2048))
-            let a = try read(e, h, 0, n)
-            let before = try cacheStats()
-            let b = try read(e, h, 0, n)
-            let after = try cacheStats()
-            try require(a.count == n && a == b, "Repeated read mismatch")
-            guard let x = before["cache_hits"] as? NSNumber, let y = after["cache_hits"] as? NSNumber else { throw EngineFailure(message: "Cache hit counter unavailable") }
-            try require(y.uint64Value > x.uint64Value, "Cache hit did not increase")
-            return "Identical bytes and increased cache hits"
-        }
-        if cartridge {
-            if size <= 128 * 1048576 {
-                test("Cartridge complete load") {
-                    var data = Data()
-                    var offset: UInt64 = 0
-                    while offset < size {
-                        let bytes = try read(e, h, offset, Int(min(UInt64(block), size-offset)))
-                        try require(!bytes.isEmpty, "Premature EOF")
-                        data.append(bytes); offset += UInt64(bytes.count)
-                    }
-                    try require(UInt64(data.count) == size, "Incorrect file size")
-                    let md5 = Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                    return "\(data.count) bytes loaded; MD5 \(md5)"
-                }
-            } else { skip("Cartridge complete load", "Safety limit 128 MiB; choose a smaller ROM") }
-        } else {
-            test("Disc sequential and random sector reads") {
-                for i in 0..<64 {
-                    let offset = min(size-1, UInt64(i)*2048)
-                    let data = try read(e, h, offset, 2048)
-                    try require(data.count == Int(min(2048, size-offset)), "Incorrect sequential read")
-                }
-                for i in 0..<24 {
-                    let offset = (UInt64(i)*104729*2048) % size
-                    let data = try read(e, h, offset, 2048)
-                    try require(data.count == Int(min(2048, size-offset)), "Incorrect seek read")
-                    if i == 7 { Thread.sleep(forTimeInterval: 0.6) }
-                }
-                return "64 sequential and 24 deterministic random reads"
-            }
-        }
-        if size <= 128 * 1048576, let expected = rom.md5_hash, expected.count == 32 {
-            test("Catalog checksum integrity") {
-                var digest = Insecure.MD5()
-                var offset: UInt64 = 0
-                while offset < size {
-                    let data = try read(e, h, offset, Int(min(UInt64(block), size-offset)))
-                    try require(!data.isEmpty, "Premature EOF")
-                    digest.update(data: data); offset += UInt64(data.count)
-                }
-                let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
-                try require(actual.lowercased() == expected.lowercased(), "MD5 mismatch")
-                return actual
-            }
-        } else { skip("Catalog checksum integrity", "No MD5 or file exceeds 128 MiB full verification limit") }
-        test("Concurrent identical reads") {
-            let n = Int(min(size, 2048))
-            let results = ConcurrentReads()
-            DispatchQueue.concurrentPerform(iterations: 4) { _ in
-                do { results.add(try self.read(e, h, 0, n)) } catch { results.fail() }
-            }
-            try require(results.valid(count: 4, length: n), "Concurrent reads differ or failed")
-            return "Four concurrent callers returned identical data; deduplication not independently asserted"
-        }
-        if size > UInt64(capacity + block) {
-            test("Cache pressure and eviction") {
-                let before = try cacheStats()
-                for offset in stride(from: 0, through: capacity + block, by: block) {
-                    _ = try read(e, h, UInt64(offset), 1)
-                }
-                let after = try cacheStats()
-                guard let bytes = after["cached_bytes"] as? NSNumber,
-                      let old = before["evictions"] as? NSNumber, let new = after["evictions"] as? NSNumber else { throw EngineFailure(message: "Cache counters unavailable") }
-                try require(bytes.uint64Value <= UInt64(capacity) && new.uint64Value > old.uint64Value, "Capacity or eviction assertion failed")
-                return "Cached bytes \(bytes), evictions increased"
-            }
-        } else { skip("Cache pressure and eviction", "ROM does not exceed cache") }
-        skip("Malformed ranges, remote mutation, cancellation", "Requires controlled server fixture; not asserted on live library")
-        let final = try stats()
-        return "Elapsed \(Date().timeIntervalSince(start)) seconds\nBefore: \(baseline)\nAfter: \(final)"
+        let sink = ValidationSink(emit)
+        let rc = validator_check_file(e, file.file_id, validationCallback, Unmanaged.passUnretained(sink).toOpaque())
+        return rc == 0
     }
 }
-final class ConcurrentReads: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values = [Data]()
-    private var failed = false
-    func add(_ data: Data) { lock.lock(); defer { lock.unlock() }; values.append(data) }
-    func fail() { lock.lock(); defer { lock.unlock() }; failed = true }
-    func valid(count: Int, length: Int) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return !failed && values.count == count && values.allSatisfy { $0.count == length && $0 == values.first }
-    }
+private final class ValidationSink {
+    let emit: (ResultRow) -> Void
+    init(_ emit: @escaping (ResultRow) -> Void) { self.emit = emit }
+}
+private let validationCallback: validator_report_fn = { context, name, status, detail in
+    guard let context, let name, let status, let detail else { return }
+    Unmanaged<ValidationSink>.fromOpaque(context).takeUnretainedValue().emit(
+        ResultRow(test: String(cString: name), status: String(cString: status), detail: String(cString: detail)))
 }
 @main struct ValidatorApp: App {
     var body: some Scene { WindowGroup { ContentView() } }
@@ -247,13 +124,13 @@ struct ContentView: View {
     @State private var selected: ROM?
     @State private var search = ""
     @State private var platform = ""
-    @State private var cartridge = false
+    @State private var category = ""
     @State private var results = [ResultRow]()
-    @State private var statistics = ""
-    var filtered: [ROM] { files.filter { (platform.isEmpty || $0.platform_slug == platform) && (search.isEmpty || $0.filename.localizedCaseInsensitiveContains(search)) } }
+    @State private var reportStatus = ""
+    var filtered: [ROM] { files.filter { (category.isEmpty || $0.contentCategory == category) && (platform.isEmpty || $0.platform_slug == platform) && (search.isEmpty || $0.filename.localizedCaseInsensitiveContains(search)) } }
     var report: String {
         let rows = (try? JSONEncoder().encode(results)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        return "RomM-On-Demand Engine Validator\nEngine: \(String(cString: romm_version_string())) ABI \(romm_abi_version())\nInitialization: \(initializationResult)\nConnection: \(connectionResult)\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\nPhysical RAM: \(ProcessInfo.processInfo.physicalMemory)\nCache MiB: \(cache)\nROM: \(selected?.filename ?? "none")\n\(rows)\n\(statistics)"
+        return "RomM-On-Demand Validator 1.2.0\nEngine: \(String(cString: romm_version_string())) ABI \(romm_abi_version())\nInitialization: \(initializationResult)\nConnection: \(connectionResult)\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\nPhysical RAM: \(ProcessInfo.processInfo.physicalMemory)\nCache MiB: \(cache)\nContent: \(selected?.filename ?? "none")\n\(rows)"
     }
     var body: some View {
         NavigationStack {
@@ -264,8 +141,8 @@ struct ContentView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(height: 56)
-                        Text("RomM-On-Demand").font(.title.bold())
-                        Text("Engine Validator").font(.headline)
+                        Text("RomM-On-Demand").font(.custom("NotoSans-Bold", size: 26, relativeTo: .title))
+                        Text("Engine Validator 1.2.0").font(.custom("NotoSans-Medium", size: 17, relativeTo: .headline))
                     }.frame(maxWidth: .infinity)
                     Text(status)
                     Button("Test Native Engine") { smoke() }.disabled(busy)
@@ -281,42 +158,62 @@ struct ContentView: View {
                 }.disabled(busy)
                 if connected {
                     Section("Library — \(files.count) files") {
+                        Picker("Content", selection: $category) {
+                            Text("All content").tag("")
+                            ForEach(["game","update","dlc","firmware","unclassified"], id: \.self) { Text($0.capitalized).tag($0) }
+                        }
                         Picker("Platform", selection: $platform) {
                             Text("All platforms").tag("")
                             ForEach(Array(Set(files.map(\.platform_slug))).sorted(), id: \.self) { Text($0).tag($0) }
                         }
-                        TextField("Search ROM files", text: $search)
-                        NavigationLink("Select ROM — \(selected?.filename ?? "None")") {
+                        TextField("Search content", text: $search)
+                        NavigationLink("Select content — \(selected?.filename ?? "None")") {
                             List(filtered) { rom in
                                 Button { selected = rom } label: {
                                     VStack(alignment: .leading) {
                                         Text(rom.filename)
-                                        Text("\(rom.platform_slug) • \(rom.size_bytes) bytes").font(.caption)
+                                        Text("\(rom.platform_slug) • \(rom.contentCategory) • \(rom.size_bytes) bytes").font(.custom("NotoSans-Regular", size: 12, relativeTo: .caption))
                                         if selected == rom { Image(systemName: "checkmark") }
                                     }
                                 }
-                            }.navigationTitle("ROM files")
+                            }.navigationTitle("Content files")
                         }
-                        Picker("Simulation", selection: $cartridge) { Text("Disc").tag(false); Text("Cartridge").tag(true) }.pickerStyle(.segmented)
-                        Button("Run selected ROM tests") { validate() }.disabled(busy || selected == nil)
+                        Button("Run validation") { validate() }.disabled(busy || selected == nil)
                     }.disabled(busy)
                 }
                 Section("Results") {
                     if busy { ProgressView() }
                     ForEach(results) { row in
                         VStack(alignment: .leading) {
-                            Text("\(row.status) — \(row.test)").bold().foregroundStyle(row.status == "PASS" ? Color.green : row.status == "FAIL" ? Color.red : Color.secondary)
-                            Text(row.detail).font(.caption).textSelection(.enabled)
+                            Text("\(row.status) — \(row.test)").font(.custom("NotoSans-Bold", size: 16, relativeTo: .body)).foregroundStyle(row.status == "PASS" ? Color.green : row.status == "FAIL" ? Color.red : Color.secondary)
+                            Text(row.detail).font(.custom("NotoSansMono-Regular", size: 12, relativeTo: .caption)).textSelection(.enabled)
                         }
                     }
-                    Text(statistics).font(.caption.monospaced()).textSelection(.enabled)
-                    ShareLink(item: report) { Label("Export report", systemImage: "square.and.arrow.up") }
+                    Button("Save report to Files") { saveReport() }.disabled(busy)
+                    if !reportStatus.isEmpty { Text(reportStatus).font(.caption) }
+                    ShareLink(item: report) { Label("Export report", systemImage: "square.and.arrow.up") }.disabled(busy)
                 }
             }
+            .font(.custom("NotoSans-Regular", size: 16, relativeTo: .body))
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 24.0/255, green: 27.0/255, blue: 37.0/255))
             .navigationTitle("Engine Validator")
             .tint(Color(red: 118.0 / 255.0, green: 97.0 / 255.0, blue: 201.0 / 255.0))
             .preferredColorScheme(.dark)
         }
+    }
+    func saveReport() {
+        do {
+            let root = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let directory = root.appendingPathComponent("Reports", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+            let url = directory.appendingPathComponent("RomM-On-Demand-Validator-"+formatter.string(from: Date())+".txt")
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            reportStatus = "Saved to Files / RomM-On-Demand Validator / Reports / "+url.lastPathComponent
+        } catch { reportStatus = "Save failed: "+error.localizedDescription }
     }
     func smoke() {
         busy = true
@@ -333,10 +230,10 @@ struct ContentView: View {
         }
     }
     func connect() {
-        busy = true
+        busy = true; results = []; reportStatus = ""
         let s = server, u = username, p = password, a = allowHTTP, c = cache
         engine.queue.async {
-            let result = Result { try engine.connect(server: s, user: u, password: p, allowHTTP: a, cache: c) }
+            let result = Result { try engine.connect(server: s, user: u, password: p, allowHTTP: a, cache: c) { row in DispatchQueue.main.async { results.append(row) } } }
             DispatchQueue.main.async {
                 switch result {
                 case .success(let list): files = list; connected = true; status = "Connected — \(list.count) files"; password = ""
@@ -362,13 +259,12 @@ struct ContentView: View {
     }
     func validate() {
         guard let rom = selected else { return }
-        let mode = cartridge
-        busy = true; results = []; statistics = ""
+        busy = true
         engine.queue.async {
-            let result = Result { try engine.validate(rom, cartridge: mode) { row in DispatchQueue.main.async { results.append(row) } } }
+            let result = Result { try engine.validate(rom) { row in DispatchQueue.main.async { results.append(row) } } }
             DispatchQueue.main.async {
                 switch result {
-                case .success(let text): statistics = text
+                case .success(let passed): status = passed ? "Validation passed" : "Validation completed with failures"
                 case .failure(let error): results.append(.init(test: "Validation", status: "FAIL", detail: error.localizedDescription))
                 }
                 busy = false

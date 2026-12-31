@@ -11,6 +11,7 @@ extern "C" const char* romm_switch_sqlite_operation() noexcept;
 #endif
 
 #include <romm/romm.h>
+#include "validator_checks.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdint>
@@ -22,7 +23,6 @@ extern "C" const char* romm_switch_sqlite_operation() noexcept;
 namespace validator {
 using json = nlohmann::json;
 using Reporter = std::function<void(const std::string&)>;
-constexpr size_t block = 1048576;
 static void check(romm_result_t result) {
     if (result != ROMM_OK) throw std::runtime_error(romm_result_string(result));
 }
@@ -32,10 +32,6 @@ static void require(bool condition, const char* message) {
 class Session {
     romm_engine_t* engine = nullptr;
     Reporter report;
-    void test(const std::string& name, const std::function<void()>& fn) {
-        try { fn(); report("PASS: " + name); }
-        catch (const std::exception& e) { report("FAIL: " + name + ": " + e.what()); }
-    }
     using JsonFunction = romm_result_t (*)(romm_engine_t*, char*, size_t, size_t*);
     json query(JsonFunction fn) {
         size_t required = 0;
@@ -139,52 +135,19 @@ public:
         check(connection_result);
         report("PASS: Authentication and synchronization");
         report("RUN: Retrieve catalog");
-        auto files = query(romm_engine_list_files);
+        require(validator_check_catalog(engine, report_check, this) == 0, "Catalog validation failed");
+        auto files = query(romm_engine_list_content);
         require(files.is_array(), "Invalid catalog");
         report("PASS: HTTPS, authentication and catalog: " + std::to_string(files.size()) + " files");
         return files;
     }
-    void validate(romm_file_id_t id, uint64_t size, bool cartridge) {
-        require(engine && size, "Invalid ROM or session");
-        romm_handle_t handle;
-        check(romm_engine_open_file(engine, id, &handle));
-        struct Guard { romm_engine_t* e; romm_handle_t h; ~Guard(){romm_engine_close_file(e,h);} } guard{engine,handle};
-        auto read = [&](uint64_t offset, size_t length) {
-            std::vector<uint8_t> data(length);
-            size_t count = 0;
-            check(romm_engine_read_at(engine, handle, offset, data.data(), length, &count));
-            require(count <= length, "Invalid read count");
-            data.resize(count);
-            return data;
-        };
-        test("EOF and short read", [&]{
-            require(read(size-1,32).size()==1 && read(size,32).empty(), "Incorrect EOF");
-        });
-        if(size>block+16) test("Cross-block read",[&]{
-            auto whole=read(block-16,32), a=read(block-16,16), b=read(block,16);
-            a.insert(a.end(),b.begin(),b.end());
-            require(whole.size()==32 && whole==a, "Cross-block mismatch");
-        }); else report("SKIP: Cross-block read (small file)");
-        test("Cache reuse",[&]{
-            size_t n=static_cast<size_t>(std::min<uint64_t>(size,2048));
-            auto a=read(0,n);
-            auto before=query(romm_engine_stats).at("cache").at("cache_hits").get<uint64_t>();
-            require(a.size()==n && a==read(0,n), "Read mismatch");
-            require(query(romm_engine_stats).at("cache").at("cache_hits").get<uint64_t>()>before,"No cache hit");
-        });
-        if(cartridge) test("Complete cartridge read",[&]{
-            for(uint64_t off=0;off<size;){
-                auto n=static_cast<size_t>(std::min<uint64_t>(size-off,65536));
-                require(read(off,n).size()==n,"Short read"); off+=n;
-            }
-        }); else test("Disc sequential and random reads",[&]{
-            for(uint64_t i=0;i<88;++i){
-                uint64_t off=i<64?std::min(size-1,i*2048):(i*104729*2048)%size;
-                auto n=static_cast<size_t>(std::min<uint64_t>(size-off,2048));
-                require(read(off,n).size()==n,"Short sector read");
-            }
-        });
-        report("Statistics: "+query(romm_engine_stats).dump());
+    static void report_check(void* context,const char* test,const char* status,const char* detail) {
+        static_cast<Session*>(context)->report(std::string(status)+": "+test+" — "+detail);
+    }
+    void validate(romm_file_id_t id) {
+        require(engine != nullptr, "Not connected");
+        const int result=validator_check_file(engine,id,report_check,this);
+        report(result==0?"PASS: Content validation completed":"FAIL: Content validation completed with failures");
     }
 };
 }
