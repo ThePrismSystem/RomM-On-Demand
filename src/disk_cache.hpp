@@ -133,6 +133,19 @@ class DiskCache {
     std::uint64_t total_ = 0, free_ = 0;
     bool indexed_ = false, failing_ = false;
     bool busy_ = false; // while the writer thread or clear() changes the folder
+    // Threads that have a file in the folder open without the lock. clear() waits until there are
+    // none: Windows doesn't move or delete a folder while a file in it is open.
+    unsigned reading_ = 0;
+    // Counts one of those threads, from its construction under the lock to its destruction.
+    struct Reading {
+        explicit Reading(DiskCache& owner) : cache(owner) {
+            ++cache.reading_;
+        }
+        Reading(const Reading&) = delete;
+        Reading& operator=(const Reading&) = delete;
+        ~Reading();
+        DiskCache& cache;
+    };
     std::set<std::uint64_t> forgotten_; // files removed before the index was ready
     std::deque<Job> queue_;
     std::size_t pending_ = 0;
