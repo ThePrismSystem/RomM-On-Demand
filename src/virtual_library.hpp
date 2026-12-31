@@ -193,8 +193,8 @@ class VirtualLibrary {
             size_t pos = 1;
             while (pos < path.size()) {
                 auto end = path.find('/', pos);
-                auto name = path.substr(pos, end == std::string::npos ? end : end - pos);
-                directories_[parent].insert(name);
+                auto part = path.substr(pos, end == std::string::npos ? end : end - pos);
+                directories_[parent].insert(part);
                 if (end == std::string::npos)
                     break;
                 parent = path.substr(0, end);
