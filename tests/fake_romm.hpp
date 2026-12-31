@@ -168,7 +168,8 @@ class FakeRomM {
         if (request.find("\r\nAuthorization: Basic ") != std::string::npos)
             ++passwords;
         if (reject_credentials) {
-            send(socket, "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            send(socket,
+                 "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             return false;
         }
         if (path == "/api/login" && request[0] == 'P') {
