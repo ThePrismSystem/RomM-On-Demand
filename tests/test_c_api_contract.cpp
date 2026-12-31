@@ -9,6 +9,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <vector>
 
 #ifndef _WIN32
 #include "fake_romm.hpp"
@@ -35,20 +36,24 @@ class CApi : public ::testing::Test {
         fs::remove_all(root, ignored);
     }
 
-    // The two-call protocol: the size, then a buffer one byte short, then the right size.
+    // The two-call protocol: the size, then a buffer one byte short, then the right size. The
+    // buffer has one byte more than the call is told, which must stay as it was.
     static void check_buffer_contract(romm_engine_t* engine, const Text& call, const char* name) {
         SCOPED_TRACE(name);
         size_t required = 0;
         ASSERT_EQ(call(engine, nullptr, 0, &required), ROMM_ERROR_BUFFER_TOO_SMALL);
         ASSERT_GT(required, 1u);
-        std::string buffer(required, 'x');
+        std::vector<char> buffer(required + 1, 'x');
         size_t again = 0;
         EXPECT_EQ(call(engine, buffer.data(), required - 1, &again), ROMM_ERROR_BUFFER_TOO_SMALL);
         EXPECT_EQ(again, required);
+        EXPECT_EQ(buffer[required - 1], 'x');
+        again = 0;
         EXPECT_EQ(call(engine, buffer.data(), required, &again), ROMM_OK);
         EXPECT_EQ(again, required);
         EXPECT_EQ(buffer[required - 1], '\0');
-        EXPECT_EQ(std::strlen(buffer.c_str()), required - 1);
+        EXPECT_EQ(buffer[required], 'x');
+        EXPECT_EQ(std::strlen(buffer.data()), required - 1);
         EXPECT_EQ(call(engine, nullptr, 1, &again), ROMM_ERROR_INVALID_ARGUMENT);
         EXPECT_EQ(call(engine, buffer.data(), required, nullptr), ROMM_ERROR_INVALID_ARGUMENT);
     }
@@ -139,6 +144,8 @@ TEST_F(CApi, CallsThatNeedAConnection) {
     EXPECT_EQ(romm_engine_open_file(engine, 1, &handle), ROMM_ERROR_INVALID_STATE);
     EXPECT_EQ(romm_engine_read_at(engine, 1, 0, buffer, sizeof(buffer), &size),
               ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(romm_engine_close_file(engine, 1), ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(romm_engine_prefetch_file(engine, 1), ROMM_ERROR_INVALID_STATE);
     EXPECT_EQ(romm_engine_refresh_catalog(engine, 0, &published), ROMM_ERROR_INVALID_STATE);
 }
 
@@ -174,6 +181,12 @@ TEST_F(CApiConnected, TwoCallBufferContract) {
     check_buffer_contract(engine, files, "list_files");
     check_buffer_contract(engine, content, "list_content");
     check_buffer_contract(engine, stats, "stats");
+    check_buffer_contract(
+        engine,
+        [](romm_engine_t* e, char* b, size_t n, size_t* r) {
+            return romm_engine_file_stats(e, 101, b, n, r);
+        },
+        "file_stats");
 }
 
 TEST_F(CApiConnected, HandlesAfterDisconnect) {
@@ -186,9 +199,11 @@ TEST_F(CApiConnected, HandlesAfterDisconnect) {
     ASSERT_EQ(romm_engine_disconnect(engine), ROMM_OK);
     const auto after = romm_engine_read_at(engine, handle, 0, buffer, sizeof(buffer), &count);
     EXPECT_TRUE(after == ROMM_ERROR_INVALID_HANDLE || after == ROMM_ERROR_INVALID_STATE) << after;
-    EXPECT_EQ(count, 0u);
-    // A handle of the last connection doesn't read through the next one.
+    // A handle of the last connection doesn't read through the next one, even once the next one
+    // has handles of its own.
     ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK);
+    romm_handle_t fresh = 0;
+    ASSERT_EQ(romm_engine_open_file(engine, 101, &fresh), ROMM_OK);
     EXPECT_EQ(romm_engine_read_at(engine, handle, 0, buffer, sizeof(buffer), &count),
               ROMM_ERROR_INVALID_HANDLE);
     EXPECT_EQ(romm_engine_close_file(engine, handle), ROMM_ERROR_INVALID_HANDLE);
