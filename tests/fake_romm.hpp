@@ -39,6 +39,11 @@ class FakeRomM {
     std::atomic<unsigned> password_checks{0};
     // Requests that carried a password.
     std::atomic<unsigned> passwords{0};
+    // The Basic credentials of the last request that carried a password, as sent.
+    std::string credentials() const {
+        std::lock_guard<std::mutex> lock(credentials_mutex_);
+        return credentials_;
+    }
 
     FakeRomM() {
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -165,8 +170,12 @@ class FakeRomM {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         auto target = request.find(' ') + 1;
         auto path = request.substr(target, request.find(' ', target) - target);
-        if (request.find("\r\nAuthorization: Basic ") != std::string::npos)
+        if (const auto at = request.find("\r\nAuthorization: Basic "); at != std::string::npos) {
+            const auto start = at + std::strlen("\r\nAuthorization: Basic ");
+            std::lock_guard<std::mutex> lock(credentials_mutex_);
+            credentials_ = request.substr(start, request.find("\r\n", start) - start);
             ++passwords;
+        }
         if (reject_credentials) {
             send(socket,
                  "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -214,4 +223,35 @@ class FakeRomM {
         }
         return true;
     }
+    mutable std::mutex credentials_mutex_;
+    std::string credentials_;
+};
+
+// A loopback port that refuses connections: bound, so that nothing else takes it, but not
+// listening.
+class RefusingPort {
+  public:
+    RefusingPort() {
+        socket_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(address);
+        if (socket_ < 0 || ::bind(socket_, reinterpret_cast<sockaddr*>(&address), size) != 0 ||
+            ::getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &size) != 0)
+            throw std::runtime_error("Unable to reserve a port");
+        port_ = ntohs(address.sin_port);
+    }
+    RefusingPort(const RefusingPort&) = delete;
+    RefusingPort& operator=(const RefusingPort&) = delete;
+    ~RefusingPort() {
+        ::close(socket_);
+    }
+    std::string address() const {
+        return "127.0.0.1:" + std::to_string(port_);
+    }
+
+  private:
+    int socket_ = -1;
+    unsigned short port_ = 0;
 };

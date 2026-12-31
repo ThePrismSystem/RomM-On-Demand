@@ -71,6 +71,19 @@ TEST_F(SavedConnection, OpenWithoutASavedConnectionThrows) {
     EXPECT_THROW(manager.connect(), std::runtime_error);
 }
 
+TEST_F(SavedConnection, DiscoverSendsNoPassword) {
+    EXPECT_EQ(ConnectionManager(dir).discover(server.address()).status,
+              ProtocolStatus::HttpApprovalRequired);
+    EXPECT_EQ(server.passwords, 0u);
+}
+
+TEST_F(SavedConnection, ConfigureReplacesTheSavedConnection) {
+    ConnectionManager manager(dir);
+    manager.configure(profile("user"));
+    manager.configure(profile("other"));
+    EXPECT_EQ(manager.open()->username(), "other");
+}
+
 TEST_F(SavedConnection, AnotherInstanceReadsTheVault) {
     ConnectionManager(dir).configure(profile());
     ConnectionManager other(dir);
@@ -81,6 +94,7 @@ TEST_F(SavedConnection, AnotherInstanceReadsTheVault) {
     const auto before = server.platform_requests.load();
     EXPECT_NE(other.connect(), nullptr);
     EXPECT_EQ(server.platform_requests, before + 1);
+    EXPECT_EQ(server.credentials(), "dXNlcjpzZWNyZXQ="); // user:secret
 }
 
 TEST_F(SavedConnection, RejectedCredentialsKeepTheSavedConnection) {
@@ -95,12 +109,8 @@ TEST_F(SavedConnection, RejectedCredentialsKeepTheSavedConnection) {
 TEST_F(SavedConnection, UnreachableServerKeepsTheSavedConnection) {
     ConnectionManager manager(dir);
     manager.configure(profile());
-    std::string closed;
-    {
-        FakeRomM gone;
-        closed = gone.address();
-    }
-    EXPECT_EQ(manager.configure({closed, "other", "secret", true}).status,
+    const RefusingPort closed;
+    EXPECT_EQ(manager.configure({closed.address(), "other", "secret", true}).status,
               ProtocolStatus::Unavailable);
     EXPECT_EQ(manager.open()->username(), "user");
 }
