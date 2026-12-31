@@ -1,0 +1,380 @@
+name: engine
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Branch or commit to check with the CI files of main, for a branch cut from upstream.
+          Leave empty to check main.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  CHECK_REF: ${{ inputs.ref }}
+
+jobs:
+  guard:
+    name: upstream guard
+    if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the branch for upstream
+        run: |
+          git fetch --no-tags https://github.com/joonboi/RomM-On-Demand.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          git fetch --no-tags origin "$CHECK_REF"
+          python3 -I ci/upstream_guard.py FETCH_HEAD --upstream "$upstream" --fork-main origin/main --upstream-bound
+
+  linux:
+    name: linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        linkage: [shared, static]
+    env:
+      PRESET: ci-${{ matrix.compiler }}-${{ matrix.linkage }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install dependencies
+        run: ci/install-linux-deps.sh
+      - name: Build and test
+        run: cmake --workflow --preset "$PRESET"
+      - name: Check the exported symbols
+        if: matrix.linkage == 'shared'
+        run: python3 -I ci/check_exports.py "build/$PRESET/libromm.so"
+
+  sanitizers:
+    name: sanitizers (${{ matrix.sanitizer }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [asan, tsan]
+    env:
+      PRESET: ci-${{ matrix.sanitizer }}
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install dependencies
+        run: ci/install-linux-deps.sh
+      # The thread sanitizer can't start with the runner kernel's address randomization.
+      - name: Let the thread sanitizer map its memory
+        if: matrix.sanitizer == 'tsan'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build and test
+        run: cmake --workflow --preset "$PRESET"
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install dependencies
+        run: |
+          ci/install-linux-deps.sh
+          ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Build and test with coverage
+        run: cmake --workflow --preset ci-coverage
+      - name: Check coverage against the floor
+        if: env.CHECK_REF == ''
+        run: ci/coverage.sh
+      # A branch cut from upstream has other code, so the fork's floor doesn't apply to it.
+      - name: Report coverage
+        if: env.CHECK_REF != ''
+        run: ci/coverage.sh --no-floor
+
+  lint:
+    name: lint (changed lines)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install dependencies
+        run: |
+          ci/install-linux-deps.sh
+          ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Write the compile commands
+        run: cmake --preset ci-clang-shared
+      # A branch for upstream is compared with upstream main, not with the fork's main.
+      - name: Compare a branch for upstream with upstream main
+        if: env.CHECK_REF != ''
+        run: |
+          git fetch --no-tags https://github.com/joonboi/RomM-On-Demand.git main:refs/remotes/upstream/main
+          echo "CHANGED_BASE_MAIN=upstream/main" >> "$GITHUB_ENV"
+      - name: Lint the changed lines
+        run: |
+          base=$(python3 -I ci/changed_base.py)
+          echo "Comparing with $base"
+          git diff --check "$base" HEAD
+          ci/lint-changed.sh "$base" build/ci-clang-shared
+
+  windows:
+    name: windows${{ matrix.experimental && ' (experimental)' || '' }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      matrix:
+        include:
+          - experimental: true
+    defaults:
+      run:
+        shell: bash
+    env:
+      TRIPLET: x64-windows-static-md
+      VCPKG_DISABLE_METRICS: 1
+      ROMM_VCPKG_PACKAGES: curl[openssl] sqlite3 openssl nlohmann-json zlib gtest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Prepare the compiler
+        shell: pwsh
+        run: ./packaging/windows/setup-msvc.ps1 -Architecture amd64 -HostArchitecture amd64
+      - name: Restore compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: ci-deps-windows-${{ env.TRIPLET }}-${{ hashFiles('packaging/common/vcpkg-revision.txt', 'packaging/common/build-engine-dependencies.sh') }}
+      - name: Build or restore dependencies
+        run: |
+          bash packaging/common/build-engine-dependencies.sh amd64
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: cmake --workflow --preset ci-windows
+
+  macos:
+    name: macos${{ matrix.experimental && ' (experimental)' || '' }}
+    # GitHub often has no macOS arm64 runner for this repository; the Intel runner starts.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      matrix:
+        include:
+          - experimental: false
+    env:
+      TRIPLET: x64-osx-romm
+      VCPKG_DISABLE_METRICS: 1
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      ROMM_VCPKG_PACKAGES: curl[openssl] sqlite3 openssl nlohmann-json zlib gtest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install build tools
+        run: command -v ninja || brew install ninja
+      - name: Restore compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: ci-deps-macos-${{ env.TRIPLET }}-${{ hashFiles('packaging/common/vcpkg-revision.txt', 'packaging/common/build-engine-dependencies.sh', 'packaging/engine/triplets/*.cmake') }}
+      - name: Build or restore dependencies
+        run: |
+          bash packaging/common/build-engine-dependencies.sh amd64
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: cmake --workflow --preset ci-macos
+
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      platforms: ${{ steps.diff.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Find what changed
+        id: diff
+        # A manual run checks a branch as a whole, so it builds every platform.
+        run: |
+          base=$(python3 -I ci/changed_base.py)
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            echo "platforms=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" HEAD -- src include cmake platform scripts packaging CMakeLists.txt .github/workflows/engine.yml; then
+            echo "platforms=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "platforms=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  android:
+    name: android build
+    needs: changes
+    if: needs.changes.outputs.platforms == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Prepare the Android build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config
+          sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Prepare the pinned vcpkg
+        run: |
+          revision=$(cat packaging/common/vcpkg-revision.txt)
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$revision"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Build for Android
+        run: bash scripts/build-android-engine.sh
+
+  ios:
+    name: ios build
+    needs: changes
+    if: needs.changes.outputs.platforms == 'true'
+    # Same runner as the macos job: GitHub often has no macOS arm64 runner for this repository.
+    # The script cross-compiles for arm64 iOS.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install build tools
+        run: |
+          command -v ninja || brew install ninja
+          command -v pkg-config || brew install pkg-config
+      - name: Prepare the pinned vcpkg
+        run: |
+          revision=$(cat packaging/common/vcpkg-revision.txt)
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$revision"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Build for iOS
+        run: bash scripts/build-ios-engine.sh
+
+  switch:
+    name: switch build
+    needs: changes
+    if: needs.changes.outputs.platforms == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The container runs as root in a workspace the runner owns, so git refuses it without this.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Prepare the Switch dependencies
+        run: bash scripts/prepare-switch-dependencies.sh "$GITHUB_WORKSPACE/switch-dependencies"
+      - name: Build for Switch
+        run: |
+          source "$GITHUB_WORKSPACE/switch-dependencies/environment.sh"
+          prefix=/opt/devkitpro/portlibs/switch
+          export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
+          export PKG_CONFIG_PATH=
+          bash scripts/build-console-engine.sh \
+            switch /opt/devkitpro/cmake/Switch.cmake \
+            -DCMAKE_PREFIX_PATH="$prefix" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -Dnlohmann_json_DIR="$ROMM_SWITCH_JSON_DIR"
+
+  codeql:
+    name: codeql
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the CI files on another branch
+        if: env.CHECK_REF != ''
+        run: ci/overlay.sh "$CHECK_REF"
+      - name: Install dependencies
+        run: ci/install-linux-deps.sh
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: c-cpp
+          build-mode: manual
+      - name: Build
+        run: |
+          cmake --preset ci-gcc-shared
+          cmake --build --preset ci-gcc-shared
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

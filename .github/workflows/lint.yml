@@ -1,0 +1,109 @@
+name: lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+      # SC2094 is a note in upstream's validator-updates.yml, which the fork doesn't change.
+      - name: Lint the workflows
+        run: '"$RUNNER_TEMP/actionlint" -ignore SC2094'
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Python tools
+        run: ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Audit the workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Upstream's release workflows come unchanged from upstream; every other workflow is audited.
+        run: |
+          mapfile -t workflows < <(find .github/workflows -name '*.yml' \
+            ! -name engine-sdks.yml ! -name engine-updates.yml ! -name validator-updates.yml | sort)
+          zizmor --min-severity medium "${workflows[@]}"
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan the new commits for secrets
+        run: |
+          base=$(python3 -I ci/changed_base.py)
+          "$RUNNER_TEMP/gitleaks" git --log-opts="$base..HEAD" --redact --no-banner --exit-code 1
+
+  typos:
+    name: typos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Python tools
+        run: ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Spell check the changed files
+        run: ci/typos-changed.sh "$(python3 -I ci/changed_base.py)"
+
+  ci-scripts:
+    name: ci scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Python tools
+        run: ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Test the CI scripts
+        run: python3 -I -m unittest discover -s ci/tests -v
+      - name: Check the CI shell scripts
+        run: shellcheck ci/*.sh
