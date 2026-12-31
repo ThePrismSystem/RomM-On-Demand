@@ -51,7 +51,9 @@ static std::string path_for(const Json& r, const Json& f) {
     for (;;) {
         auto end = path.find('/', start);
         auto part = path.substr(start, end - start);
-        if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string::npos)
+        // A backslash is a folder separator to a Windows host.
+        if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string::npos ||
+            part.find('\\') != std::string::npos)
             throw std::runtime_error("Invalid remote path");
         parts.push_back(part);
         if (end == std::string::npos)

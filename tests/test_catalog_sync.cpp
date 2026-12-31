@@ -337,3 +337,26 @@ TEST_F(CatalogSyncTest, KeepsTheStoredFirmwareOnlyOfTheChosenPlatforms) {
     ASSERT_EQ(kept.size(), 1u);
     EXPECT_EQ(kept[0].at("filename"), "scph.bin");
 }
+
+TEST_F(CatalogSyncTest, RejectsRomPathsThatLeaveTheLibrary) {
+    // A Windows host reads a backslash as a folder separator.
+    for (const std::string name : {"..", R"(..\\..\\x.rvz)", R"(sub\\x.rvz)"}) {
+        SCOPED_TRACE(name);
+        std::string page = GAMECUBE_PAGE;
+        for (std::size_t at; (at = page.find("Game.rvz")) != std::string::npos;)
+            page.replace(at, 8, name);
+        const RomMApi api("https://example.invalid", "test", "password",
+                          [&](const auto& url, const auto&, const auto&) {
+                              if (url.find("/api/firmware") != std::string::npos)
+                                  return response("[]");
+                              if (url.find("/api/platforms") != std::string::npos)
+                                  return response(R"([{"id":7,"slug":"ngc","fs_slug":"gc"}])");
+                              return response(page);
+                          });
+        const auto path = directory / ("catalog-" + std::to_string(name.size()) + ".db");
+        Catalog catalog(path);
+        catalog.initialize();
+        EXPECT_THROW(romm::synchronize_catalog(catalog, api), std::runtime_error);
+        EXPECT_EQ(catalog.stats().at("files"), 0);
+    }
+}
