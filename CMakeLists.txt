@@ -27,6 +27,7 @@ else()
     set(ROMM_TEST_DEFAULT OFF)
 endif()
 option(ROMM_BUILD_TESTS "Build RomM regression tests" ${ROMM_TEST_DEFAULT})
+option(ROMM_BUILD_FUZZERS "Build the libFuzzer targets in fuzz/ (Clang only)" OFF)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -330,3 +331,10 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/RomMConfigVersion.cmake"
     DESTINATION "${ROMM_PACKAGE_DIR}"
 )
+
+if(ROMM_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "ROMM_BUILD_FUZZERS needs Clang, for libFuzzer")
+    endif()
+    add_subdirectory(fuzz)
+endif()
