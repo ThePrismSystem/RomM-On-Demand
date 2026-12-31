@@ -31,6 +31,11 @@ class CheckBranch(unittest.TestCase):
     def test_clean_upstream_branch_passes(self):
         self.assertEqual(check_branch(["src/a.cpp", "tests/test_a.cpp"], [NOREPLY], False), [])
 
+    def test_branch_on_fork_main_fails_when_meant_for_upstream(self):
+        problems = check_branch(["src/a.cpp"], [NOREPLY], True, upstream_bound=True)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("fork main", problems[0])
+
     def test_missing_branch_is_a_clear_error(self):
         result = subprocess.run(
             [sys.executable, "-I", str(CI / "upstream_guard.py"), "no/such/branch-for-the-guard",

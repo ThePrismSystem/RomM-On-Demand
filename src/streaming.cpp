@@ -108,12 +108,16 @@ void BlockCache::watch_memory(std::uint64_t reserve, const Available& available,
         memory_cv_.wait(lock, [&] { return closing_ || bytes_; });
         if (closing_)
             return;
+        // `left` is measured while the lock is free, so the cache can change meanwhile. Bytes it
+        // takes are already out of `left` and bytes it gives back are already in it: counting the
+        // smaller of the two sizes counts neither twice.
+        const std::size_t measured = bytes_;
         lock.unlock();
         const auto left = available();
         lock.lock();
         if (!left)
             return;
-        const std::uint64_t usable = bytes_ + *left;
+        const std::uint64_t usable = std::min(measured, bytes_) + *left;
         limit_ = static_cast<std::size_t>(std::clamp<std::uint64_t>(
             usable - std::min(usable, reserve), std::min(minimum_size, max_size), max_size));
         if (auto* t = trace()) {

@@ -29,5 +29,31 @@ class BaseFor(unittest.TestCase):
         self.assertEqual(base_for("workflow_dispatch", None, None, MERGE_BASE), MERGE_BASE)
 
 
+
+class MainRef(unittest.TestCase):
+    def test_merge_base_uses_the_given_main(self):
+        import os
+        import subprocess
+        import tempfile
+        script = Path(__file__).resolve().parents[1] / "changed_base.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "one")
+            first = git("rev-parse", "HEAD")
+            git("branch", "upstream-main")
+            git("commit", "-q", "--allow-empty", "-m", "two")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            git("checkout", "-q", "-b", "work")
+            git("commit", "-q", "--allow-empty", "-m", "three")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+            env.update(GITHUB_EVENT_NAME="workflow_dispatch", CHANGED_BASE_MAIN="upstream-main")
+            out = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp, env=env,
+                                 check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(out, first)
+
+
 if __name__ == "__main__":
     unittest.main()

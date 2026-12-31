@@ -229,8 +229,11 @@ TEST_F(SettingsPersistence, FailedReplacementCleansTemporaryFile) {
 TEST_F(SettingsPersistence, WritesTheMemoryReserveOnlyWhenUsed) {
     SettingsStore store(directory / "config.json");
     store.save({{"cache", {{"memory_reserve_mib", 0}}}});
-    std::ifstream saved(directory / "config.json");
-    EXPECT_FALSE(romm::Settings::parse(saved)["cache"].contains("memory_reserve_mib"));
+    {
+        // Windows can't replace a file that is still open, so the file is closed before saving.
+        std::ifstream saved(directory / "config.json");
+        EXPECT_FALSE(romm::Settings::parse(saved)["cache"].contains("memory_reserve_mib"));
+    }
     store.save({{"cache", {{"memory_reserve_mib", 3000}}}});
     EXPECT_EQ(store.load()["cache"]["memory_reserve_mib"], 3000);
 }
