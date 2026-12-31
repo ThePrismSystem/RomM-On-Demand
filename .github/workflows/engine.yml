@@ -146,7 +146,7 @@ jobs:
           ci/lint-changed.sh "$base" build/ci-clang-shared
 
   windows:
-    name: windows
+    name: windows${{ matrix.experimental && ' (experimental)' || '' }}
     runs-on: windows-2022
     timeout-minutes: 90
     continue-on-error: ${{ matrix.experimental }}
@@ -184,7 +184,7 @@ jobs:
         run: cmake --workflow --preset ci-windows
 
   macos:
-    name: macos
+    name: macos${{ matrix.experimental && ' (experimental)' || '' }}
     runs-on: macos-15
     timeout-minutes: 90
     continue-on-error: ${{ matrix.experimental }}
@@ -234,9 +234,12 @@ jobs:
         run: ci/overlay.sh "$CHECK_REF"
       - name: Find what changed
         id: diff
+        # A manual run checks a branch as a whole, so it builds every platform.
         run: |
           base=$(python3 -I ci/changed_base.py)
-          if git diff --quiet "$base" HEAD -- src include cmake platform scripts packaging CMakeLists.txt; then
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            echo "platforms=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" HEAD -- src include cmake platform scripts packaging CMakeLists.txt; then
             echo "platforms=false" >> "$GITHUB_OUTPUT"
           else
             echo "platforms=true" >> "$GITHUB_OUTPUT"
