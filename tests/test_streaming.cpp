@@ -565,6 +565,25 @@ TEST(NativeStreaming, CountsTheCacheAsItWasWhenMemoryWasMeasured) {
     ASSERT_TRUE(soon([&] { return f.cache.limit() != 4000; }));
     EXPECT_EQ(f.cache.limit(), 200u);
 }
+TEST(NativeStreaming, DoesNotCountFreedBytesTwiceWhenMemoryIsMeasured) {
+    Wide f(4000, 4000);
+    f.cache.minimum_size = 8;
+    auto cached = [&] { return f.cache.stats()["cached_bytes"].get<std::uint64_t>(); };
+    f.cache.read(f.file, 0, 200);
+    std::atomic_bool cleared{false};
+    // 300 bytes are free, less what the cache holds. The cache gives back its 200 bytes after the
+    // watcher counted them and before it measures free memory.
+    f.cache.keep_free(
+        100,
+        [&]() -> std::optional<std::uint64_t> {
+            if (!cleared.exchange(true))
+                f.cache.clear();
+            return 300 - std::min<std::uint64_t>(300, cached());
+        },
+        std::chrono::minutes(1));
+    ASSERT_TRUE(soon([&] { return f.cache.limit() != 4000; }));
+    EXPECT_EQ(f.cache.limit(), 200u);
+}
 TEST(NativeStreaming, StopsGrowingBeforeMemoryRunsOut) {
     Wide f(4000, 4000);
     Device device(f.cache, 300);
