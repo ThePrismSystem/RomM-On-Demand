@@ -25,3 +25,4 @@ Thumbs.db
 # RomM kit build output
 /android/kit/build/
 __pycache__/
+__pycache__/

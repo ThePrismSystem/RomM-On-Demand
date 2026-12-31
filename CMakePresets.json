@@ -1,0 +1,396 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "ci-base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "ROMM_BUILD_TESTS": "ON",
+                "CMAKE_COMPILE_WARNING_AS_ERROR": "ON",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+            }
+        },
+        {
+            "name": "ci-gcc",
+            "hidden": true,
+            "inherits": "ci-base",
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": "gcc",
+                "CMAKE_CXX_COMPILER": "g++"
+            }
+        },
+        {
+            "name": "ci-clang",
+            "hidden": true,
+            "inherits": "ci-base",
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++"
+            }
+        },
+        {
+            "name": "ci-vcpkg",
+            "hidden": true,
+            "inherits": "ci-base",
+            "cacheVariables": {
+                "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+            }
+        },
+        {
+            "name": "ci-gcc-shared",
+            "displayName": "GCC, shared library",
+            "inherits": "ci-gcc",
+            "cacheVariables": {
+                "BUILD_SHARED_LIBS": "ON"
+            }
+        },
+        {
+            "name": "ci-gcc-static",
+            "displayName": "GCC, static library",
+            "inherits": "ci-gcc",
+            "cacheVariables": {
+                "BUILD_SHARED_LIBS": "OFF"
+            }
+        },
+        {
+            "name": "ci-clang-shared",
+            "displayName": "Clang, shared library",
+            "inherits": "ci-clang",
+            "cacheVariables": {
+                "BUILD_SHARED_LIBS": "ON"
+            }
+        },
+        {
+            "name": "ci-clang-static",
+            "displayName": "Clang, static library",
+            "inherits": "ci-clang",
+            "cacheVariables": {
+                "BUILD_SHARED_LIBS": "OFF"
+            }
+        },
+        {
+            "name": "ci-asan",
+            "displayName": "Clang, address and undefined-behavior sanitizers",
+            "inherits": "ci-clang",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
+                "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+                "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+                "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
+            }
+        },
+        {
+            "name": "ci-tsan",
+            "displayName": "Clang, thread sanitizer",
+            "inherits": "ci-clang",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS": "-fsanitize=thread",
+                "CMAKE_CXX_FLAGS": "-fsanitize=thread",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+                "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread",
+                "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=thread"
+            }
+        },
+        {
+            "name": "ci-coverage",
+            "displayName": "GCC, coverage",
+            "inherits": "ci-gcc",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS": "--coverage",
+                "CMAKE_CXX_FLAGS": "--coverage",
+                "CMAKE_EXE_LINKER_FLAGS": "--coverage",
+                "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
+                "CMAKE_MODULE_LINKER_FLAGS": "--coverage"
+            }
+        },
+        {
+            "name": "ci-windows",
+            "displayName": "MSVC, x64",
+            "inherits": "ci-vcpkg",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": "cl",
+                "CMAKE_CXX_COMPILER": "cl",
+                "VCPKG_TARGET_TRIPLET": "x64-windows",
+                "CMAKE_COMPILE_WARNING_AS_ERROR": "OFF"
+            }
+        },
+        {
+            "name": "ci-macos",
+            "displayName": "Apple Clang, arm64",
+            "inherits": "ci-vcpkg",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "arm64-osx"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "ci-gcc-shared",
+            "configurePreset": "ci-gcc-shared"
+        },
+        {
+            "name": "ci-gcc-static",
+            "configurePreset": "ci-gcc-static"
+        },
+        {
+            "name": "ci-clang-shared",
+            "configurePreset": "ci-clang-shared"
+        },
+        {
+            "name": "ci-clang-static",
+            "configurePreset": "ci-clang-static"
+        },
+        {
+            "name": "ci-asan",
+            "configurePreset": "ci-asan"
+        },
+        {
+            "name": "ci-tsan",
+            "configurePreset": "ci-tsan"
+        },
+        {
+            "name": "ci-coverage",
+            "configurePreset": "ci-coverage"
+        },
+        {
+            "name": "ci-windows",
+            "configurePreset": "ci-windows"
+        },
+        {
+            "name": "ci-macos",
+            "configurePreset": "ci-macos"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "ci-test",
+            "hidden": true,
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 120
+            }
+        },
+        {
+            "name": "ci-gcc-shared",
+            "inherits": "ci-test",
+            "configurePreset": "ci-gcc-shared"
+        },
+        {
+            "name": "ci-gcc-static",
+            "inherits": "ci-test",
+            "configurePreset": "ci-gcc-static"
+        },
+        {
+            "name": "ci-clang-shared",
+            "inherits": "ci-test",
+            "configurePreset": "ci-clang-shared"
+        },
+        {
+            "name": "ci-clang-static",
+            "inherits": "ci-test",
+            "configurePreset": "ci-clang-static"
+        },
+        {
+            "name": "ci-asan",
+            "inherits": "ci-test",
+            "configurePreset": "ci-asan"
+        },
+        {
+            "name": "ci-tsan",
+            "inherits": "ci-test",
+            "configurePreset": "ci-tsan"
+        },
+        {
+            "name": "ci-coverage",
+            "inherits": "ci-test",
+            "configurePreset": "ci-coverage"
+        },
+        {
+            "name": "ci-windows",
+            "inherits": "ci-test",
+            "configurePreset": "ci-windows"
+        },
+        {
+            "name": "ci-macos",
+            "inherits": "ci-test",
+            "configurePreset": "ci-macos"
+        }
+    ],
+    "workflowPresets": [
+        {
+            "name": "ci-gcc-shared",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-gcc-shared"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-gcc-shared"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-gcc-shared"
+                }
+            ]
+        },
+        {
+            "name": "ci-gcc-static",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-gcc-static"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-gcc-static"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-gcc-static"
+                }
+            ]
+        },
+        {
+            "name": "ci-clang-shared",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-clang-shared"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-clang-shared"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-clang-shared"
+                }
+            ]
+        },
+        {
+            "name": "ci-clang-static",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-clang-static"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-clang-static"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-clang-static"
+                }
+            ]
+        },
+        {
+            "name": "ci-asan",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-asan"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-asan"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-asan"
+                }
+            ]
+        },
+        {
+            "name": "ci-tsan",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-tsan"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-tsan"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-tsan"
+                }
+            ]
+        },
+        {
+            "name": "ci-coverage",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-coverage"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-coverage"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-coverage"
+                }
+            ]
+        },
+        {
+            "name": "ci-windows",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-windows"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-windows"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-windows"
+                }
+            ]
+        },
+        {
+            "name": "ci-macos",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-macos"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-macos"
+                },
+                {
+                    "type": "test",
+                    "name": "ci-macos"
+                }
+            ]
+        }
+    ]
+}
