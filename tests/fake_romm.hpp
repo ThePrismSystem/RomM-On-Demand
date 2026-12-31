@@ -30,11 +30,15 @@ class FakeRomM {
     std::atomic_bool away{false};
     // Answers file requests with 404, like a proxy whose RomM is down.
     std::atomic_bool missing{false};
+    // Answers every request with 401, like a server whose password changed.
+    std::atomic_bool reject_credentials{false};
     std::atomic<unsigned> connections{0};
     std::atomic_bool drop_firmware{false}, fail_firmware{false};
     std::atomic<unsigned> platform_requests{0}, list_requests{0}, logins{0};
     // Requests for which a server would have to check the password.
     std::atomic<unsigned> password_checks{0};
+    // Requests that carried a password.
+    std::atomic<unsigned> passwords{0};
 
     FakeRomM() {
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -161,6 +165,12 @@ class FakeRomM {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         auto target = request.find(' ') + 1;
         auto path = request.substr(target, request.find(' ', target) - target);
+        if (request.find("\r\nAuthorization: Basic ") != std::string::npos)
+            ++passwords;
+        if (reject_credentials) {
+            send(socket, "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            return false;
+        }
         if (path == "/api/login" && request[0] == 'P') {
             ++logins;
             send(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n"

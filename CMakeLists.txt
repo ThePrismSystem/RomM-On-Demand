@@ -194,7 +194,7 @@ if(ROMM_BUILD_TESTS)
         target_sources(romm_cpp_tests PRIVATE tests/test_engine_connected.cpp)
         target_include_directories(romm_cpp_tests PRIVATE src)
         target_link_libraries(romm_cpp_tests PRIVATE nlohmann_json::nlohmann_json)
-        target_sources(romm_http_tests PRIVATE tests/test_http_transfer.cpp)
+        target_sources(romm_http_tests PRIVATE tests/test_http_transfer.cpp tests/test_connection.cpp)
     endif()
 
     # The Android kit's native glue, which has no Android dependency outside the JNI file.
