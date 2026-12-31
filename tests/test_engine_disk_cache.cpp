@@ -56,14 +56,17 @@ TEST_F(EngineDiskCache, SpellingThePathDifferentlyKeepsTheCache) {
     EXPECT_TRUE(fs::exists(root / "a" / "romm-cache-v1" / "x"));
 }
 TEST_F(EngineDiskCache, SettingsFileStaysReadableByEarlierVersions) {
+    // Each read closes the file again: Windows can't replace a file that is still open.
+    auto read = [&] {
+        std::ifstream in(root / "engine" / "config.json");
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
     ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"max_size_mib":300}})"), ROMM_OK);
-    std::ifstream in(root / "engine" / "config.json");
-    std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string saved = read();
     EXPECT_EQ(saved.find("\"disk\""), std::string::npos) << saved;
     EXPECT_NE(saved.find("\"block_size_mib\": 1,"), std::string::npos) << saved;
     ASSERT_EQ(use(root / "a"), ROMM_OK);
-    in = std::ifstream(root / "engine" / "config.json");
-    saved.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    saved = read();
     EXPECT_NE(saved.find("\"disk\""), std::string::npos) << saved;
 }
 #ifndef _WIN32
