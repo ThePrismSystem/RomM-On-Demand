@@ -159,7 +159,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - experimental: true
+          - experimental: false
     defaults:
       run:
         shell: bash
