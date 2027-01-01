@@ -79,6 +79,9 @@ ROMM_API romm_result_t romm_engine_test_connection(romm_engine_t* engine);
  * Query with NULL buffer and zero capacity, then allocate and retry. */
 ROMM_API romm_result_t romm_engine_list_files(romm_engine_t* engine, char* buffer, size_t capacity,
                                               size_t* required);
+/* A handle lasts until it is closed or the engine disconnects. After a disconnect, a handle from
+ * before it returns ROMM_ERROR_INVALID_STATE, and ROMM_ERROR_INVALID_HANDLE once connected again.
+ */
 ROMM_API romm_result_t romm_engine_open_file(romm_engine_t* engine, romm_file_id_t id,
                                              romm_handle_t* out);
 ROMM_API romm_result_t romm_engine_read_at(romm_engine_t* engine, romm_handle_t handle,

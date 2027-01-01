@@ -3,9 +3,10 @@
 #include "e2e_env.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <set>
 #include <string>
-#include <utility>
+#include <tuple>
 
 using e2e::Bytes;
 using e2e::Engine;
@@ -13,12 +14,26 @@ using e2e::Json;
 
 namespace {
 
-constexpr std::uint64_t mib = 1024 * 1024;
+constexpr std::uint64_t mib = std::uint64_t{1024} * 1024;
 
-std::set<std::pair<std::string, std::uint64_t>> names_and_sizes(const Json& files) {
-    std::set<std::pair<std::string, std::uint64_t>> out;
+// Where a file is, how big it is and what it is.
+using Listed = std::set<std::tuple<std::string, std::uint64_t, std::string>>;
+
+Listed listed(const Json& files) {
+    Listed out;
     for (const auto& f : files)
-        out.emplace(f.at("filename").get<std::string>(), f.at("size_bytes").get<std::uint64_t>());
+        out.emplace(f.at("virtual_path").get<std::string>(),
+                    f.at("size_bytes").get<std::uint64_t>(), f.value("category", std::string()));
+    return out;
+}
+
+// The manifest's files that `keep` accepts, as the engine should list them.
+Listed expected(const Json& manifest, const std::function<bool(const Json&)>& keep) {
+    Listed out;
+    for (const auto& f : manifest.at("files"))
+        if (keep(f))
+            out.emplace(e2e::virtual_path(f), f.at("size").get<std::uint64_t>(),
+                        f.at("kind").get<std::string>());
     return out;
 }
 
@@ -37,40 +52,36 @@ TEST(E2EHelpers, Sha1MatchesTheStandardVectors) {
     EXPECT_EQ(e2e::sha1(Bytes(1000000, 'a')), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
 }
 
+TEST(E2EHelpers, VirtualPathsFollowTheEngine) {
+    EXPECT_EQ(e2e::virtual_path({{"path", "roms/ngc/Game/update/u.bin"}}),
+              "/ngc/Game/update/u.bin");
+    EXPECT_EQ(e2e::virtual_path({{"path", "bios/psx/bios.bin"}}), "/.firmware/psx/bios.bin");
+}
+
 class E2E : public e2e::Test {};
 
 TEST_F(E2E, ConnectsOverApprovedHttp) {
-    Engine refused(*server_, folder_.path() / "refused");
+    Engine refused(server_, folder_.path() / "refused");
     EXPECT_NE(refused.sign_in(0), ROMM_OK);
-    Engine engine(*server_, folder_.path() / "approved");
+    Engine engine(server_, folder_.path() / "approved");
     ASSERT_EQ(engine.sign_in(1), ROMM_OK);
     EXPECT_EQ(engine.connect(1), ROMM_OK);
 }
 
 TEST_F(E2E, ListsEveryFileOfTheLibrary) {
-    Engine engine(*server_, folder_.path());
+    Engine engine(server_, folder_.path());
     ASSERT_EQ(engine.sign_in(), ROMM_OK);
     ASSERT_EQ(engine.connect(), ROMM_OK);
-    std::set<std::pair<std::string, std::uint64_t>> all, games;
-    for (const auto& f : server_->manifest.at("files")) {
-        const auto path = f.at("path").get<std::string>();
-        std::pair<std::string, std::uint64_t> file{path.substr(path.rfind('/') + 1),
-                                                   f.at("size").get<std::uint64_t>()};
-        all.insert(file);
-        if (f.at("kind") != "firmware")
-            games.insert(file);
-    }
+    const auto all = expected(server_.manifest, [](const Json&) { return true; });
     const auto content = engine.content();
-    EXPECT_EQ(names_and_sizes(content), all);
+    EXPECT_EQ(listed(content), all);
     EXPECT_EQ(content.size(), all.size());
-    for (const auto& f : content)
-        EXPECT_EQ(f.value("category", "") == "firmware", entry(f).at("kind") == "firmware")
-            << f.dump();
-    EXPECT_EQ(names_and_sizes(engine.files()), games);
+    EXPECT_EQ(listed(engine.files()),
+              expected(server_.manifest, [](const Json& f) { return f.at("kind") != "firmware"; }));
 }
 
 TEST_F(E2E, ReadsMatchTheManifest) {
-    Engine engine(*server_, folder_.path());
+    Engine engine(server_, folder_.path());
     ASSERT_EQ(engine.sign_in(), ROMM_OK);
     ASSERT_EQ(engine.connect(), ROMM_OK);
     for (const auto& f : engine.content())
@@ -78,7 +89,7 @@ TEST_F(E2E, ReadsMatchTheManifest) {
 }
 
 TEST_F(E2E, PartialReadsAcrossBlockEdges) {
-    Engine engine(*server_, folder_.path());
+    Engine engine(server_, folder_.path());
     ASSERT_EQ(engine.sign_in(), ROMM_OK);
     ASSERT_EQ(engine.connect(), ROMM_OK);
     const auto content = engine.content();
@@ -102,35 +113,30 @@ TEST_F(E2E, PartialReadsAcrossBlockEdges) {
 }
 
 TEST_F(E2E, PlatformListLimitsFilesAndFirmware) {
-    Engine engine(*server_, folder_.path(), R"(["ngc"])");
-    ASSERT_EQ(engine.sign_in(), ROMM_OK);
-    ASSERT_EQ(engine.connect(), ROMM_OK);
-    std::set<std::pair<std::string, std::uint64_t>> ngc;
-    for (const auto& f : server_->manifest.at("files")) {
-        if (f.at("platform") != "ngc")
-            continue;
-        const auto path = f.at("path").get<std::string>();
-        ngc.emplace(path.substr(path.rfind('/') + 1), f.at("size").get<std::uint64_t>());
+    for (const std::string platform : {"ngc", "psx"}) {
+        Engine engine(server_, folder_.path() / platform, ("[\"" + platform + "\"]").c_str());
+        ASSERT_EQ(engine.sign_in(), ROMM_OK);
+        ASSERT_EQ(engine.connect(), ROMM_OK);
+        EXPECT_EQ(
+            listed(engine.content()),
+            expected(server_.manifest, [&](const Json& f) { return f.at("platform") == platform; }))
+            << platform;
     }
-    const auto content = engine.content();
-    EXPECT_EQ(names_and_sizes(content), ngc);
-    for (const auto& f : content)
-        EXPECT_NE(f.value("category", ""), "firmware") << f.dump();
 }
 
 TEST_F(E2E, ReconnectWithoutSyncKeepsTheCatalog) {
-    Engine engine(*server_, folder_.path());
+    Engine engine(server_, folder_.path());
     ASSERT_EQ(engine.sign_in(), ROMM_OK);
     ASSERT_EQ(engine.connect(1), ROMM_OK);
     const auto before = engine.content();
     ASSERT_EQ(romm_engine_disconnect(engine.get()), ROMM_OK);
     ASSERT_EQ(engine.connect(0), ROMM_OK);
     EXPECT_EQ(ids(engine.content()), ids(before));
-    EXPECT_EQ(names_and_sizes(engine.content()), names_and_sizes(before));
+    EXPECT_EQ(listed(engine.content()), listed(before));
 }
 
 TEST_F(E2E, RefreshPublishesTheSameCatalog) {
-    Engine engine(*server_, folder_.path());
+    Engine engine(server_, folder_.path());
     ASSERT_EQ(engine.sign_in(), ROMM_OK);
     ASSERT_EQ(engine.connect(1), ROMM_OK);
     const auto before = engine.content();
@@ -138,5 +144,5 @@ TEST_F(E2E, RefreshPublishesTheSameCatalog) {
     ASSERT_EQ(romm_engine_refresh_catalog(engine.get(), 0, &published), ROMM_OK);
     EXPECT_EQ(published, 1);
     EXPECT_EQ(ids(engine.content()), ids(before));
-    EXPECT_EQ(names_and_sizes(engine.content()), names_and_sizes(before));
+    EXPECT_EQ(listed(engine.content()), listed(before));
 }

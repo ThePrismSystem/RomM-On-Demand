@@ -15,7 +15,7 @@ TEST_F(E2EFork, StorageCacheServesBytesAfterRestart) {
     Json file;
     std::string expected;
     {
-        Engine first(*server_, folder_.path() / "first");
+        Engine first(server_, folder_.path() / "first");
         ASSERT_EQ(romm_engine_set_settings(first.get(), settings.c_str()), ROMM_OK);
         ASSERT_EQ(first.sign_in(), ROMM_OK);
         ASSERT_EQ(first.connect(), ROMM_OK);
@@ -23,7 +23,7 @@ TEST_F(E2EFork, StorageCacheServesBytesAfterRestart) {
         expected = entry(file).at("sha1").get<std::string>();
         ASSERT_EQ(e2e::sha1(first.read_all(file)), expected);
     }
-    Engine second(*server_, folder_.path() / "second");
+    Engine second(server_, folder_.path() / "second");
     ASSERT_EQ(romm_engine_set_settings(second.get(), settings.c_str()), ROMM_OK);
     ASSERT_EQ(second.sign_in(), ROMM_OK);
     ASSERT_EQ(second.connect(), ROMM_OK);
@@ -31,6 +31,7 @@ TEST_F(E2EFork, StorageCacheServesBytesAfterRestart) {
     EXPECT_EQ(e2e::sha1(second.read_all(file)), expected);
     const auto after = second.stats().at("cache");
     EXPECT_EQ(after.at("http_requests"), before.at("http_requests")) << after.dump();
-    EXPECT_GT(after.at("disk_hits").get<std::uint64_t>(), before.at("disk_hits").get<std::uint64_t>())
+    EXPECT_GT(after.at("disk_hits").get<std::uint64_t>(),
+              before.at("disk_hits").get<std::uint64_t>())
         << after.dump();
 }
