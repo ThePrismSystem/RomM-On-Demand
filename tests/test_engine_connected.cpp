@@ -431,3 +431,94 @@ TEST_F(RecordedEngine, RejectsAPathThatCannotBeWritten) {
     EXPECT_EQ(romm_engine_start_trace(engine, ""), ROMM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(romm_engine_stop_trace(engine), ROMM_OK);
 }
+TEST_F(ConnectedEngine, SavesTheConnectionThroughTheCApi) {
+    const auto folder = (root / "engine").string();
+    ASSERT_EQ(romm_engine_create(folder.c_str(), nullptr, &engine), ROMM_OK);
+    EXPECT_EQ(romm_engine_configure(engine, server.address().c_str(), "u", "p", 0),
+              ROMM_ERROR_PROTOCOL);
+    ASSERT_EQ(romm_engine_configure(engine, server.address().c_str(), "u", "p", 1), ROMM_OK);
+    int saved = 0;
+    ASSERT_EQ(romm_engine_has_connection(engine, &saved), ROMM_OK);
+    EXPECT_EQ(saved, 1);
+    EXPECT_EQ(romm_engine_test_connection(engine), ROMM_OK);
+    close();
+    ASSERT_EQ(romm_engine_create(folder.c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK); // with the saved connection
+    EXPECT_EQ(romm_engine_configure(engine, server.address().c_str(), "u", "p", 1),
+              ROMM_ERROR_INVALID_STATE);
+    EXPECT_EQ(romm_engine_forget_connection(engine), ROMM_ERROR_INVALID_STATE);
+    ASSERT_EQ(romm_engine_disconnect(engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_forget_connection(engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_has_connection(engine, &saved), ROMM_OK);
+    EXPECT_EQ(saved, 0);
+    EXPECT_EQ(romm_engine_connect(engine, 0), ROMM_ERROR_INVALID_STATE);
+}
+TEST_F(ConnectedEngine, ConfigureAndForgetEndTheSession) {
+    ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "session", "s", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_forget_connection(engine), ROMM_OK);
+    int saved = 1;
+    ASSERT_EQ(romm_engine_has_connection(engine, &saved), ROMM_OK);
+    EXPECT_EQ(saved, 0);
+    EXPECT_EQ(romm_engine_connect(engine, 0), ROMM_ERROR_INVALID_STATE);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "session", "s", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_configure(engine, server.address().c_str(), "saved", "vault", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_test_connection(engine), ROMM_OK);
+    EXPECT_EQ(server.credentials(), "c2F2ZWQ6dmF1bHQ="); // saved:vault, not the session's
+}
+TEST_F(ConnectedEngine, SessionNeedsApprovedHttpAndNoConnection) {
+    ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
+    EXPECT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 0),
+              ROMM_ERROR_PROTOCOL);
+    EXPECT_EQ(server.passwords, 0u);
+    open();
+    EXPECT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 1),
+              ROMM_ERROR_INVALID_STATE);
+}
+TEST_F(ConnectedEngine, ProbesTheProtocol) {
+    romm_protocol_status_t status = -1;
+    ASSERT_EQ(romm_engine_probe_protocol(server.address().c_str(), &status), ROMM_OK);
+    EXPECT_EQ(status, ROMM_PROTOCOL_HTTP_APPROVAL_REQUIRED);
+    const RefusingPort closed;
+    ASSERT_EQ(romm_engine_probe_protocol(closed.address().c_str(), &status), ROMM_OK);
+    EXPECT_EQ(status, ROMM_PROTOCOL_UNAVAILABLE);
+}
+TEST_F(ConnectedEngine, TestsTheConnectionItWouldUse) {
+    ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 1),
+              ROMM_OK);
+    EXPECT_EQ(romm_engine_test_connection(engine), ROMM_OK);
+    server.reject_credentials = true;
+    EXPECT_EQ(romm_engine_test_connection(engine), ROMM_ERROR_AUTHENTICATION);
+    server.reject_credentials = false;
+    ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK);
+    EXPECT_EQ(romm_engine_test_connection(engine), ROMM_OK);
+    server.reject_credentials = true;
+    EXPECT_EQ(romm_engine_test_connection(engine), ROMM_ERROR_AUTHENTICATION);
+}
+TEST_F(ConnectedEngine, ReadsReportWhyTheServerFailed) {
+    open();
+    ASSERT_EQ(romm_engine_set_settings(engine, R"({"cache":{"retry_delay":0.01}})"), ROMM_OK);
+    auto first_read = [&](romm_file_id_t id) {
+        romm_handle_t handle = 0;
+        char data[16];
+        std::size_t count = 1;
+        const auto opened = romm_engine_open_file(engine, id, &handle);
+        if (opened != ROMM_OK)
+            return opened;
+        const auto result = romm_engine_read_at(engine, handle, 0, data, sizeof data, &count);
+        EXPECT_EQ(romm_engine_close_file(engine, handle), ROMM_OK);
+        return result;
+    };
+    server.reject_credentials = true;
+    EXPECT_EQ(first_read(101), ROMM_ERROR_AUTHENTICATION);
+    server.reject_credentials = false;
+    server.missing = true;
+    EXPECT_EQ(first_read(102), ROMM_ERROR_CONTENT_UNAVAILABLE);
+    server.missing = false;
+    server.away = true;
+    EXPECT_EQ(first_read(101), ROMM_ERROR_NETWORK);
+}
