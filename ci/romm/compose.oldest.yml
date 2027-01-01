@@ -1,0 +1,4 @@
+# The oldest RomM release that the end-to-end tests cover. Renovate changes only its digest.
+services:
+  romm:
+    image: rommapp/romm:5.5.2@sha256:2a25d29b01e74189b6d64565a9a71ca4c5bd578a2acf45abdc13477599da7076

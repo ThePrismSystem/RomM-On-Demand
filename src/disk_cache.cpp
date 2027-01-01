@@ -335,6 +335,11 @@ void DiskCache::forget_locked(std::uint64_t id) {
         trash_locked(a->second.dir);
     cv_.notify_all();
 }
+DiskCache::Reading::~Reading() {
+    std::lock_guard<std::mutex> lock(cache.mutex_);
+    if (--cache.reading_ == 0)
+        cache.cv_.notify_all();
+}
 void DiskCache::attach(const Json& file, const std::string& server) {
     if (!usable_)
         return;
@@ -344,15 +349,21 @@ void DiskCache::attach(const Json& file, const std::string& server) {
         auto a = attached_.find(id);
         return a != attached_.end() && a->second.dir == name;
     };
+    std::optional<Reading> reading;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (attached_locked())
             return;
+        reading.emplace(*this);
     }
-    std::ifstream in(root_ / name / "etag", std::ios::binary);
-    std::string tag((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string tag;
+    {
+        std::ifstream in(root_ / name / "etag", std::ios::binary);
+        tag.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
     const auto size = file.at("size_bytes").get<std::uint64_t>();
     auto saved = load_ranks(name, size);
+    reading.reset();
     std::lock_guard<std::mutex> lock(mutex_);
     if (attached_locked())
         return;
@@ -380,6 +391,7 @@ std::optional<DiskCache::Block> DiskCache::read(std::uint64_t id, std::uint64_t 
     fs::path path;
     std::string tag;
     std::size_t size = 0;
+    std::optional<Reading> reading;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto a = attached_.find(id);
@@ -395,6 +407,7 @@ std::optional<DiskCache::Block> DiskCache::read(std::uint64_t id, std::uint64_t 
         }
         path = block_path(a->second.dir, block);
         tag = *a->second.tag;
+        reading.emplace(*this);
     }
     std::ifstream in(path, std::ios::binary);
     const bool found = in.is_open();
@@ -739,6 +752,8 @@ bool DiskCache::clear() {
             lru.clear();
         stored_.clear();
         total_ = 0;
+        // No read starts now that the index is empty, and attach() needs the lock to start one.
+        cv_.wait(lock, [&] { return reading_ == 0; });
         std::vector<std::string> names;
         each_entry(root_, [&](const fs::directory_entry& e) {
             names.push_back(e.path().filename().string());

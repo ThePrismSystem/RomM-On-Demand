@@ -226,6 +226,7 @@ if(ROMM_BUILD_TESTS)
     gtest_discover_tests(romm_http_tests)
     gtest_discover_tests(romm_cpp_tests)
     gtest_discover_tests(romm_kit_native_tests)
+    add_subdirectory(tests/e2e)
 
     add_executable(
         romm_c_test
