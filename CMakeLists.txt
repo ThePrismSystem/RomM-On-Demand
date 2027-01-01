@@ -158,6 +158,7 @@ if(ROMM_BUILD_TESTS)
         romm_cpp_tests
         tests/test_version.cpp
         tests/test_engine_disk_cache.cpp
+        tests/test_c_api_contract.cpp
     )
 
     target_link_libraries(
