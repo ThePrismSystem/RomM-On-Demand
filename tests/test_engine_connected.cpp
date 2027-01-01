@@ -442,8 +442,8 @@ TEST_F(ConnectedEngine, SavesTheConnectionThroughTheCApi) {
     EXPECT_EQ(saved, 1);
     EXPECT_EQ(romm_engine_test_connection(engine), ROMM_OK);
     close();
-    ASSERT_EQ(romm_engine_create(folder.c_str(), nullptr, &engine), ROMM_OK); // reads the vault
-    ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK);
+    ASSERT_EQ(romm_engine_create(folder.c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_connect(engine, 0), ROMM_OK); // with the saved connection
     EXPECT_EQ(romm_engine_configure(engine, server.address().c_str(), "u", "p", 1),
               ROMM_ERROR_INVALID_STATE);
     EXPECT_EQ(romm_engine_forget_connection(engine), ROMM_ERROR_INVALID_STATE);
@@ -453,10 +453,27 @@ TEST_F(ConnectedEngine, SavesTheConnectionThroughTheCApi) {
     EXPECT_EQ(saved, 0);
     EXPECT_EQ(romm_engine_connect(engine, 0), ROMM_ERROR_INVALID_STATE);
 }
+TEST_F(ConnectedEngine, ConfigureAndForgetEndTheSession) {
+    ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "session", "s", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_forget_connection(engine), ROMM_OK);
+    int saved = 1;
+    ASSERT_EQ(romm_engine_has_connection(engine, &saved), ROMM_OK);
+    EXPECT_EQ(saved, 0);
+    EXPECT_EQ(romm_engine_connect(engine, 0), ROMM_ERROR_INVALID_STATE);
+    ASSERT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "session", "s", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_configure(engine, server.address().c_str(), "saved", "vault", 1),
+              ROMM_OK);
+    ASSERT_EQ(romm_engine_test_connection(engine), ROMM_OK);
+    EXPECT_EQ(server.credentials(), "c2F2ZWQ6dmF1bHQ="); // saved:vault, not the session's
+}
 TEST_F(ConnectedEngine, SessionNeedsApprovedHttpAndNoConnection) {
     ASSERT_EQ(romm_engine_create((root / "engine").string().c_str(), nullptr, &engine), ROMM_OK);
     EXPECT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 0),
               ROMM_ERROR_PROTOCOL);
+    EXPECT_EQ(server.passwords, 0u);
     open();
     EXPECT_EQ(romm_engine_configure_session(engine, server.address().c_str(), "u", "p", 1),
               ROMM_ERROR_INVALID_STATE);
