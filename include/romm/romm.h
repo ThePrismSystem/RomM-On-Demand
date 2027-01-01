@@ -51,6 +51,8 @@ enum {
 ROMM_API romm_result_t romm_engine_create(const char* directory, const char* platforms_json,
                                           romm_engine_t** out);
 ROMM_API void romm_engine_destroy(romm_engine_t* engine);
+/* configure, configure_session and forget_connection return ROMM_ERROR_INVALID_STATE while the
+ * engine is connected. connect returns it when there is no saved or session connection. */
 ROMM_API romm_result_t romm_engine_configure(romm_engine_t* engine, const char* server,
                                              const char* username, const char* password,
                                              int allow_http);
