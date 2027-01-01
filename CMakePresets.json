@@ -140,6 +140,20 @@
             "cacheVariables": {
                 "VCPKG_TARGET_TRIPLET": "x64-osx-romm"
             }
+        },
+        {
+            "name": "ci-fuzz",
+            "displayName": "Clang, libFuzzer targets with address and undefined-behavior sanitizers",
+            "inherits": "ci-clang",
+            "cacheVariables": {
+                "ROMM_BUILD_TESTS": "OFF",
+                "ROMM_BUILD_FUZZERS": "ON",
+                "CMAKE_C_FLAGS": "-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
+                "CMAKE_CXX_FLAGS": "-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+                "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+                "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
+            }
         }
     ],
     "buildPresets": [
@@ -178,6 +192,10 @@
         {
             "name": "ci-macos",
             "configurePreset": "ci-macos"
+        },
+        {
+            "name": "ci-fuzz",
+            "configurePreset": "ci-fuzz"
         }
     ],
     "testPresets": [
@@ -389,6 +407,19 @@
                 {
                     "type": "test",
                     "name": "ci-macos"
+                }
+            ]
+        },
+        {
+            "name": "ci-fuzz",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "ci-fuzz"
+                },
+                {
+                    "type": "build",
+                    "name": "ci-fuzz"
                 }
             ]
         }
