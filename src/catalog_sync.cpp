@@ -299,6 +299,11 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                 if (!supported_rom_file(f))
                     continue;
 
+                // A Windows host reads a backslash as a folder separator, so the path could leave
+                // the library. A Linux server can hold one in a file name: skip just that file.
+                if (f.at("full_path").get<std::string>().find('\\') != std::string::npos)
+                    continue;
+
                 files.push_back({{"file_id", number(f.at("id"))},
                                  {"rom_id", id},
                                  {"filename", f.at("file_name")},
