@@ -95,10 +95,19 @@ jobs:
       - name: Build and test
         run: cmake --workflow --preset "$PRESET"
 
+  # Coverage of every test, with the end-to-end tests against a throwaway RomM: the oldest RomM
+  # release they cover and the newest one (ci/romm/compose.*.yml).
   coverage:
-    name: coverage
+    name: coverage (${{ matrix.romm }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        romm: [oldest, newest]
+    env:
+      ROMM_RELEASE: ${{ matrix.romm }}
+      ROMM_E2E_REQUIRED: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,15 +119,30 @@ jobs:
         run: |
           ci/install-linux-deps.sh
           ci/python-tools.sh "$RUNNER_TEMP/venv" >> "$GITHUB_PATH"
+      - name: Start the RomM test server
+        run: ci/romm-server.sh up "$RUNNER_TEMP/romm-e2e" "$ROMM_RELEASE" >> "$GITHUB_ENV"
       - name: Build and test with coverage
         run: cmake --workflow --preset ci-coverage
+      # ROMM_E2E_REQUIRED fails a test that has no server; this fails a build without the tests.
+      - name: Check that the end-to-end tests ran
+        run: |
+          count=$(ctest --test-dir build/ci-coverage -L e2e -N | grep -c 'Test *#')
+          echo "$count end-to-end tests"
+          [[ $count -ge 8 ]]
+      # The floor is measured with the oldest RomM. A branch cut from upstream has other code, so
+      # the fork's floor doesn't apply to it.
       - name: Check coverage against the floor
-        if: env.CHECK_REF == ''
+        if: env.CHECK_REF == '' && matrix.romm == 'oldest'
         run: ci/coverage.sh
-      # A branch cut from upstream has other code, so the fork's floor doesn't apply to it.
       - name: Report coverage
-        if: env.CHECK_REF != ''
+        if: env.CHECK_REF != '' || matrix.romm != 'oldest'
         run: ci/coverage.sh --no-floor
+      - name: Show the RomM log
+        if: failure()
+        run: docker logs romm-e2e-romm-1 2>&1 | tail -n 200
+      - name: Remove the RomM test server
+        if: always()
+        run: ci/romm-server.sh down "$RUNNER_TEMP/romm-e2e"
 
   lint:
     name: lint (changed lines)

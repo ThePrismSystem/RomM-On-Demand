@@ -1,0 +1,33 @@
+# A throwaway RomM for the end-to-end tests. ci/romm-server.sh sets the variables, adds
+# compose.oldest.yml or compose.newest.yml for the RomM image, starts it on 127.0.0.1:18091 and
+# removes it afterwards.
+name: romm-e2e
+
+services:
+  db:
+    image: mariadb:12.3.4@sha256:b34e1f2b9d369e43e98f3345357ad009bbbe05ccba97c83f1ee616b6f614d021
+    environment:
+      MARIADB_DATABASE: romm
+      MARIADB_USER: romm
+      MARIADB_PASSWORD: ${ROMM_E2E_DB_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${ROMM_E2E_DB_ROOT_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  romm:
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_NAME: romm
+      DB_USER: romm
+      DB_PASSWD: ${ROMM_E2E_DB_PASSWORD:?}
+      ROMM_AUTH_SECRET_KEY: ${ROMM_E2E_SECRET:?}
+    volumes:
+      - ${ROMM_E2E_LIBRARY:?}:/romm/library
+    ports:
+      - "127.0.0.1:18091:8080"
