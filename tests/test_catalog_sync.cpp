@@ -338,25 +338,48 @@ TEST_F(CatalogSyncTest, KeepsTheStoredFirmwareOnlyOfTheChosenPlatforms) {
     EXPECT_EQ(kept[0].at("filename"), "scph.bin");
 }
 
+// Answers with the platform list of one GameCube platform, no firmware and `page`.
+RomMApi server_with_page(const std::string& page) {
+    return RomMApi("https://example.invalid", "test", "password",
+                   [=](const auto& url, const auto&, const auto&) {
+                       if (url.find("/api/firmware") != std::string::npos)
+                           return response("[]");
+                       if (url.find("/api/platforms") != std::string::npos)
+                           return response(R"([{"id":7,"slug":"ngc","fs_slug":"gc"}])");
+                       return response(page);
+                   });
+}
+
 TEST_F(CatalogSyncTest, RejectsRomPathsThatLeaveTheLibrary) {
-    // A Windows host reads a backslash as a folder separator.
-    for (const std::string name : {"..", R"(..\\..\\x.rvz)", R"(sub\\x.rvz)"}) {
-        SCOPED_TRACE(name);
-        std::string page = GAMECUBE_PAGE;
-        for (std::size_t at; (at = page.find("Game.rvz")) != std::string::npos;)
-            page.replace(at, 8, name);
-        const RomMApi api("https://example.invalid", "test", "password",
-                          [&](const auto& url, const auto&, const auto&) {
-                              if (url.find("/api/firmware") != std::string::npos)
-                                  return response("[]");
-                              if (url.find("/api/platforms") != std::string::npos)
-                                  return response(R"([{"id":7,"slug":"ngc","fs_slug":"gc"}])");
-                              return response(page);
-                          });
-        const auto path = directory / ("catalog-" + std::to_string(name.size()) + ".db");
-        Catalog catalog(path);
-        catalog.initialize();
-        EXPECT_THROW(romm::synchronize_catalog(catalog, api), std::runtime_error);
-        EXPECT_EQ(catalog.stats().at("files"), 0);
+    std::string page = GAMECUBE_PAGE;
+    for (std::size_t at; (at = page.find("Game.rvz")) != std::string::npos;)
+        page.replace(at, 8, "..");
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    try {
+        romm::synchronize_catalog(catalog, server_with_page(page));
+        ADD_FAILURE() << "the sync accepted ..";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "Invalid remote path");
     }
+    EXPECT_EQ(catalog.stats().at("files"), 0);
+}
+
+TEST_F(CatalogSyncTest, SkipsRomFilesWithBackslashes) {
+    // A Windows host reads a backslash as a folder separator; a Linux server can hold one in a
+    // file name.
+    std::string bad = R"({"id":11,"platform_id":7,"platform_slug":"ngc","platform_fs_slug":"gc",
+        "name":"Odd","fs_name":"x.rvz","fs_path":"roms/gc","full_path":"roms/gc/..\\..\\x.rvz",
+        "fs_size_bytes":5,"has_file_on_disk":true,"missing_from_fs":false,
+        "files":[{"id":21,"rom_id":11,"file_name":"..\\..\\x.rvz","file_path":"roms/gc",
+                  "full_path":"roms/gc/..\\..\\x.rvz","file_size_bytes":5}]})";
+    std::string page = GAMECUBE_PAGE;
+    page.replace(page.find(R"("total":1)"), 9, R"("total":2)");
+    page.insert(page.rfind("]}"), "," + bad);
+    Catalog catalog(directory / "catalog.db");
+    catalog.initialize();
+    ASSERT_NO_THROW(romm::synchronize_catalog(catalog, server_with_page(page)));
+    const auto files = catalog.list_files();
+    ASSERT_EQ(files.size(), 1u);
+    EXPECT_EQ(files[0].at("virtual_path"), "/gc/Game.rvz");
 }

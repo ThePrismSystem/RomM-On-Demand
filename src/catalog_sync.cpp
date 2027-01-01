@@ -51,9 +51,7 @@ static std::string path_for(const Json& r, const Json& f) {
     for (;;) {
         auto end = path.find('/', start);
         auto part = path.substr(start, end - start);
-        // A backslash is a folder separator to a Windows host.
-        if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string::npos ||
-            part.find('\\') != std::string::npos)
+        if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string::npos)
             throw std::runtime_error("Invalid remote path");
         parts.push_back(part);
         if (end == std::string::npos)
@@ -299,6 +297,11 @@ Catalog::Json synchronize_catalog(Catalog& catalog, const RomMApi& api, std::uin
                     throw std::runtime_error("Invalid file parent");
 
                 if (!supported_rom_file(f))
+                    continue;
+
+                // A Windows host reads a backslash as a folder separator, so the path could leave
+                // the library. A Linux server can hold one in a file name: skip just that file.
+                if (f.at("full_path").get<std::string>().find('\\') != std::string::npos)
                     continue;
 
                 files.push_back({{"file_id", number(f.at("id"))},
